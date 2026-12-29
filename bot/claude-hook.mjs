@@ -64,7 +64,13 @@ function describe(tool, input) {
 /** Follows the step list Claude keeps, and returns the step it is on. */
 function plan(s, tool, input) {
   const list = input.items ?? input.todos;
-  if (Array.isArray(list)) s.items = list.slice(0, 30).map((i) => ({ text: clip(i?.content), status: i?.status }));
+  if (Array.isArray(list)) {
+    const old = s.items ?? [];
+    s.items = list.slice(0, 30).map((i) => {
+      const text = clip(i?.content), was = old.find((o) => o.text === text && (o.status !== 'completed' || i?.status === 'completed'));
+      return { text, status: i?.status, ms: was?.ms, kept: was?.kept };
+    });
+  }
   const items = s.items ?? [], current = () => items.findIndex((i) => i.status === 'in_progress');
   for (const n of Array.isArray(input.done) ? input.done : []) if (items[n - 1]) items[n - 1].status = 'completed';
   if (input.advance === true) { const i = current(), next = items.findIndex((x) => x.status === 'pending'); if (next >= 0) { if (i >= 0) items[i].status = 'completed'; items[next].status = 'in_progress'; } }
@@ -129,9 +135,16 @@ function main(e) {
       if (!s.bots.length && (status !== 'idle' || fs.existsSync(studio() ? beatFile(auto) : ''))) beat(auto, status, task);
     };
 
+    // Time counts for the current step while Claude works, not while it waits. A gap of an hour means the PC slept.
+    const now = s.items?.find((i) => i.status === 'in_progress');
+    if (now && s.status === 'running' && at > s.tick && at - s.tick < 3600_000) now.ms = Math.round((now.ms ?? 0) + at - s.tick);
+    if (!(s.tick > at)) s.tick = Math.round(at);
+
     if (planning) plan(s, tool, input);
     // Claude closes its list with this instead of ticking the last step. While it waits for an answer, the step stays open.
     if (event === 'PreToolUse' && !e.agent_id && /__wrap_up$/.test(tool) && input.blocked !== true) { for (const i of s.items ?? []) if (i.status === 'in_progress') i.status = 'completed'; s.step = ''; }
+    // Finished steps teach Bot Studio how long one usually takes. Only the number is kept.
+    for (const i of s.items ?? []) if (i.status === 'completed' && i.ms > 0 && !i.kept) { i.kept = true; fs.appendFileSync(path.join(HOME, '../step-times.txt'), `${i.ms}\n`); }
     if (event === 'UserPromptSubmit') {
       if (s.quiet !== false) s.bots = [];
       // An unfinished list stays until Claude writes a new one: the message may be an answer, or a notice that background work ended.

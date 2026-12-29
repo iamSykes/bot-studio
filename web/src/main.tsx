@@ -5,7 +5,8 @@ import type { ProjectState } from '@studio/shared/state';
 import './index.css';
 import { desktop, useUpdate } from './desktop';
 import { LogPane } from './LogPane';
-import { Checklist, doneCount } from './Checklist';
+import { Checklist, doneCount, leftText } from './Checklist';
+import { timeLeft } from './eta';
 import { api, connect, ShellContext, useNow, useStudio, type GoTarget, type LogTarget, type Shell, type View } from './store';
 import { Button, Code, Empty, listKeys, Select } from './ui';
 import { Files } from './views/Files';
@@ -61,12 +62,13 @@ function Checklists() {
   if (!chats.length) return null;
   return (
     <section aria-label="Checklists" className="min-h-0 flex-[3] overflow-auto border-t px-4 py-3">
-      {chats.map((c) => (
+      {chats.map((c) => { const left = timeLeft(c, now); return (
         <div key={c.id} className="pb-5 last:pb-0">
           <h2 className="flex gap-3 pb-1.5 text-[13px]"><span className="min-w-0 flex-1 truncate">{c.title || 'Claude chat'}</span><span className={`num shrink-0 ${c.status === 'waiting_approval' ? 'text-need' : 'text-faint'}`}>{c.status === 'waiting_approval' ? 'Needs you' : `${doneCount(c)} of ${c.steps.length}`}</span></h2>
+          {left && <p className="num -mt-1 pb-1.5 text-[12px] text-soft">{leftText(left, c.status === 'running')}</p>}
           <Checklist chat={c} className="grid gap-1 text-[12.5px] leading-[18px]" />
         </div>
-      ))}
+      ); })}
     </section>
   );
 }

@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 import type { CaptureState, ChatState, ProjectState } from '@studio/shared/state';
-import { Checklist, doneCount, unfinished } from '../Checklist';
+import { Checklist, doneCount, leftText, unfinished } from '../Checklist';
+import { timeLeft } from '../eta';
 import { LiveView } from '../LiveView';
 import { clockTime, dateTime, duration } from '../lib';
 import { mediaUrl, useNow, useStudio } from '../store';
@@ -47,12 +48,14 @@ const WORD = { running: 'Working', waiting_approval: 'Needs you', rate_limited: 
 function ChatTile({ c, p, now, large = false, open }: { large?: boolean; c: ChatState; p?: ProjectState; now: number; open?: () => void }) {
   const list = c.steps.length > 0, paused = c.status === 'idle' && unfinished(c);
   const age = now - Date.parse(c.updated_at), at = c.steps.findIndex((s) => s.status === 'in_progress'), silent = c.status === 'running' && age > RECENT;
+  const left = timeLeft(c, now), counting = left && c.status === 'running' && !silent;
   const ink = c.status === 'waiting_approval' ? 'text-need' : c.status === 'error' || silent ? 'text-bad' : c.status === 'running' ? 'text-fg' : 'text-faint';
   const recent = [...c.recent].reverse().map((r) => <span key={r.at + r.text} className="flex gap-3"><time className="shrink-0 text-faint">{clockTime(r.at)}</time><span className="truncate">{r.text}</span></span>);
   return (
-    <Tile id={c.id} name={c.title || 'Claude chat'} tall={list} line={c.status === 'idle' ? `${p ? `${p.name}, ` : ''}${paused ? 'stopped' : 'finished'} ${ago(age)}` : list && c.status === 'running' ? '' : c.task} open={open} side={<>
+    <Tile id={c.id} name={c.title || 'Claude chat'} tall={list} line={c.status === 'idle' ? `${p ? `${p.name}, ` : ''}${paused ? 'stopped' : 'finished'} ${ago(age)}` : list && c.status === 'running' ? (counting && !left.late ? `Done around ${clockTime(now + left.ms)}` : '') : c.task} open={open} side={<>
       <span className={ink}>{silent ? 'No signal' : paused ? 'Paused' : list && c.status === 'running' ? `Step ${at + 1 || doneCount(c)} of ${c.steps.length}` : WORD[c.status]}</span>
-      {list && c.status !== 'running' && <span className="num block text-[12px] text-faint">{doneCount(c)} of {c.steps.length} done</span>}
+      {counting && <span className="num block text-[12px] text-soft">{leftText(left)}</span>}
+      {list && c.status !== 'running' && <span className="num block text-[12px] text-faint">{doneCount(c)} of {c.steps.length} done{left && !silent ? `, ${leftText(left, false)}` : ''}</span>}
     </>}>
       {list ? (
         <span className={`listbox flex flex-col px-4 py-3 lg:absolute lg:inset-0 ${large ? 'text-[20px] leading-9' : 'text-[14px] leading-6 lg:leading-[22px]'}`}>

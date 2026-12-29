@@ -1,9 +1,14 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { ChatState } from '@studio/shared/state';
+import { duration } from './lib';
 
 type Step = ChatState['steps'][number];
 export const doneCount = (c: ChatState) => c.steps.filter((s) => s.status === 'completed').length;
 export const unfinished = (c: ChatState) => c.steps.length > 0 && doneCount(c) < c.steps.length;
+
+/** The estimate in words. It counts by the second while Claude works, and rests in whole minutes while it waits. */
+export const leftText = ({ ms, late }: { ms: number; late: boolean }, counting = true) =>
+  late ? 'Taking longer than usual' : counting ? `~${duration(ms)} left` : `~${Math.max(1, Math.round(ms / 60_000))} min left`;
 
 /** Ticked, being worked on, or still to do. The ring only turns while the chat is working. */
 function Mark({ status, busy }: { status: string; busy: boolean }) {

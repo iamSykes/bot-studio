@@ -25,8 +25,19 @@ function again() {
   setTimeout(() => void connect(), retry);
   retry = Math.min(retry * 1.6, 5000);
 }
+/** The dashboard this page came from. After an update the PC hands out another one, so the page loads itself again. */
+let page = '';
+const typing = () => !!document.activeElement?.matches('input:not([type=range]), textarea') || [...document.querySelectorAll('textarea')].some((e) => e.value !== '');
+function refresh() {
+  if (typing()) setTimeout(refresh, 3000); // never throw away a half-written comment
+  else location.reload();
+}
 function receive(m: ServerMessage) {
-  if (m.type === 'snapshot') set({ link: 'open', studio: m.state, logs: m.logs });
+  if (m.type === 'snapshot') {
+    if (!page) page = m.page;
+    else if (m.page && m.page !== page) { page = m.page; refresh(); }
+    set({ link: 'open', studio: m.state, logs: m.logs });
+  }
   else if (!current.studio) return;
   else if (m.type === 'studio') set({ studio: { ...m.state, projects: current.studio.projects, chats: current.studio.chats } });
   else if (m.type === 'chats') set({ studio: { ...current.studio, chats: m.chats } });

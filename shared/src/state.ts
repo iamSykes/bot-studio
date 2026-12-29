@@ -56,7 +56,12 @@ export interface ChatState {
   id: string; title: string; project: string | null;
   status: Heartbeat['status'];
   task: string;
-  steps: { text: string; status: string }[];
+  /** `ms` is the time Claude has worked on a step, without the time it waited for you. */
+  steps: { text: string; status: string; ms?: number }[];
+  /** While it works: when the current step's `ms` was last added up. */
+  since: number | null;
+  /** How long a step usually takes, from earlier chats. */
+  pace: number;
   recent: { at: string; text: string }[];
   /** The newest thing Claude wrote. */
   said: string;
@@ -73,7 +78,7 @@ export interface StudioState {
 }
 
 export type ServerMessage =
-  | { type: 'snapshot'; state: StudioState; logs: Record<string, Record<string, LogLine[]>> }
+  | { type: 'snapshot'; page: string; state: StudioState; logs: Record<string, Record<string, LogLine[]>> }
   | { type: 'studio'; state: Omit<StudioState, 'projects' | 'chats'> }
   | { type: 'chats'; chats: ChatState[] }
   | { type: 'project'; project: ProjectState }

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -51,8 +52,11 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     config_error: configError,
     lan: { enabled: bound.lan, pin: cfg.pin !== '' },
   });
+  /** Which dashboard this server hands out. An open page that finds another one here loads it. */
+  const page = () => { try { return createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'web/dist/index.html'))).digest('hex').slice(0, 16); } catch { return ''; } };
   const snapshot = (): ServerMessage => ({
     type: 'snapshot',
+    page: page(),
     state: { ...globals(), chats: chats.list, projects: [...projects.values()].map((p) => p.state()) },
     logs: Object.fromEntries([...projects.values()].map((p) => [p.cfg.id, Object.fromEntries([...p.logs].map(([b, l]) => [b, l.lines.slice(-400)]))])),
   });

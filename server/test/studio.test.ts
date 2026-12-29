@@ -8,9 +8,10 @@ import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { Approval, Control, Finding, Heartbeat, ID_PATTERN, Review, Run } from '@studio/shared/protocol';
 import type { GitInfo, ProjectState, ServerMessage, SettingsInfo, StudioAlert } from '@studio/shared/state';
+import { timeLeft } from '../../web/src/eta.ts';
 import { newer } from '../../desktop/updater.ts';
 import { createStudio } from '../src/app.ts';
-import { Chats } from '../src/chats.ts';
+import { Chats, usualPace } from '../src/chats.ts';
 import { JpegSplitter, ownerOf } from '../src/capture.ts';
 import { ROOT } from '../src/config.ts';
 import { worktrees } from '../src/files.ts';
@@ -266,6 +267,8 @@ test('Claude Code sessions report by themselves', async () => {
   await until('session on the dashboard', () => state().bots.some((b) => b.bot_id === id));
   send('aaaaaaaa', 'PreToolUse', { tool_name: 'mcp__x__wrap_up', tool_input: { recap: 'Done' } });
   assert.deepEqual(marks(), ['completed', 'completed'], 'the last step is ticked when the work is wrapped up');
+  const times = fs.readFileSync(path.join(home, 'step-times.txt'), 'utf8').trim().split('\n').map(Number);
+  assert.ok(times.length === 2 && times.every((n) => n > 0 && n < 60_000), `each finished step is timed once: ${times}`);
   send('aaaaaaaa', 'Stop');
   assert.equal(hb(id)?.status, 'idle');
   send('aaaaaaaa', 'UserPromptSubmit');
@@ -321,6 +324,28 @@ test('Claude Code sessions report by themselves', async () => {
   (studio.projects.get('game') as unknown as { dropOldSessions(): void }).dropOldSessions();
   await until('old session gone', () => !state().bots.some((b) => b.bot_id === id));
   assert.ok(hb('builder'), 'other bots stay');
+});
+
+test('time left follows the pace of the steps, and stands still while Claude waits', () => {
+  const min = 60_000, step = (status: string, ms?: number) => ({ text: status, status, ms });
+  const chat = (steps: ReturnType<typeof step>[], since: number | null = 0) => ({ steps, since, pace: 4 * min });
+  // Two steps of 1 minute beside an earlier pace of 4: (2 x 4 + 2 x 1) / 4 = 2.5 minutes each.
+  const c = chat([step('completed', min), step('completed', min), step('in_progress', 0), step('pending')]);
+  assert.deepEqual([timeLeft(c, 0), timeLeft(c, min), timeLeft(c, 9 * min)].map((t) => t!.ms / min), [5, 4, 2.5]);
+  assert.equal(timeLeft({ ...c, since: null }, 9 * min)!.ms, 5 * min);
+  assert.deepEqual(timeLeft(chat([step('in_progress')]), 5 * min), { ms: 0, late: true });
+  assert.equal(timeLeft(chat([step('completed', min)]), 0), null);
+  const file = path.join(tmp, 'times.txt');
+  assert.equal(usualPace(file), 4 * min);
+  fs.writeFileSync(file, `${min}\n`.repeat(9) + `${900 * min}\n`);
+  assert.equal(usualPace(file), (10 * 4 + 9 * 1 + 15) * min / 20);
+});
+
+test('an open page learns which dashboard the PC hands out', async () => {
+  const ws = new WebSocket(base.replace('http', 'ws') + '/ws');
+  const first = await new Promise<ServerMessage>((r) => ws.once('message', (d) => r(JSON.parse(String(d)) as ServerMessage)));
+  ws.close();
+  assert.ok(first.type === 'snapshot' && typeof first.page === 'string');
 });
 
 test('the Claude Code switch adds and removes only its own hooks', async () => {
