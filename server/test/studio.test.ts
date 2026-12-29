@@ -248,6 +248,9 @@ test('Claude Code sessions report by themselves', async () => {
   assert.deepEqual([hb(id)?.status, hb(id)?.task], ['running', 'Fix the gate']);
   send('aaaaaaaa', 'PreToolUse', { tool_name: 'mcp__x__update_plan', tool_input: { advance: true } });
   assert.equal(hb(id)?.task, 'Test the gate');
+  const marks = () => (JSON.parse(fs.readFileSync(path.join(home, 'claude-sessions/aaaaaaaa.json'), 'utf8')) as { items: { status: string }[] }).items.map((i) => i.status);
+  send('aaaaaaaa', 'PreToolUse', { tool_name: 'mcp__x__wrap_up', tool_input: { recap: 'Which one?', blocked: true } });
+  assert.deepEqual(marks(), ['completed', 'in_progress'], 'a step that waits for an answer stays open');
   const bash = { tool_name: 'Bash', tool_input: { command: 'curl -H "token: hunter2"', description: 'Check the server' } };
   send('aaaaaaaa', 'PermissionRequest', bash);
   assert.deepEqual([hb(id)?.status, hb(id)?.task], ['waiting_approval', 'Check the server']);
@@ -256,6 +259,8 @@ test('Claude Code sessions report by themselves', async () => {
   send('aaaaaaaa', 'PostToolUse', bash);
   assert.equal(hb(id)?.status, 'running');
   await until('session on the dashboard', () => state().bots.some((b) => b.bot_id === id));
+  send('aaaaaaaa', 'PreToolUse', { tool_name: 'mcp__x__wrap_up', tool_input: { recap: 'Done' } });
+  assert.deepEqual(marks(), ['completed', 'completed'], 'the last step is ticked when the work is wrapped up');
   send('aaaaaaaa', 'Stop');
   assert.equal(hb(id)?.status, 'idle');
   send('aaaaaaaa', 'UserPromptSubmit');

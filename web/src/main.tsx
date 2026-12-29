@@ -5,6 +5,7 @@ import type { ProjectState } from '@studio/shared/state';
 import './index.css';
 import { desktop, useUpdate } from './desktop';
 import { LogPane } from './LogPane';
+import { Checklist, doneCount } from './Checklist';
 import { api, connect, ShellContext, useNow, useStudio, type GoTarget, type LogTarget, type Shell, type View } from './store';
 import { Button, Code, Empty, listKeys, Select } from './ui';
 import { Files } from './views/Files';
@@ -13,7 +14,7 @@ import { Review } from './views/Review';
 import { Settings } from './views/Settings';
 import { Tv } from './views/Tv';
 import { Theater } from './views/Theater';
-import { isLive, Wall } from './views/Wall';
+import { isLive, listed, Wall } from './views/Wall';
 
 const VIEWS: { id: View; label: string; icon: typeof ListVideo }[] = [
   { id: 'overview', label: 'Overview', icon: ListVideo },
@@ -51,6 +52,23 @@ function ProjectLine({ p }: { p: ProjectState }) {
   if (!p.available) return <span className="block text-[12px] text-bad">Folder not found</span>;
   if (need) return <span className="block text-[12px] text-need">{need} {need === 1 ? 'needs' : 'need'} you</span>;
   return <span className="block text-[12px] text-faint">{working ? `${working} working` : isLive(p, chats, now) ? 'Live now' : p.bots.length ? 'Nothing running' : 'No bots reporting'}</span>;
+}
+
+/** Every chat's checklist, beside the views that do not show them already. */
+function Checklists() {
+  const now = useNow();
+  const chats = useStudio().studio!.chats.filter((c) => c.steps.length > 0 && listed(c, now)).sort((a, b) => Number(a.status === 'idle') - Number(b.status === 'idle'));
+  if (!chats.length) return null;
+  return (
+    <section aria-label="Checklists" className="min-h-0 flex-[3] overflow-auto border-t px-4 py-3">
+      {chats.map((c) => (
+        <div key={c.id} className="pb-5 last:pb-0">
+          <h2 className="flex gap-3 pb-1.5 text-[13px]"><span className="min-w-0 flex-1 truncate">{c.title || 'Claude chat'}</span><span className={`num shrink-0 ${c.status === 'waiting_approval' ? 'text-need' : 'text-faint'}`}>{c.status === 'waiting_approval' ? 'Needs you' : `${doneCount(c)} of ${c.steps.length}`}</span></h2>
+          <Checklist chat={c} className="grid gap-1 text-[12.5px] leading-[18px]" />
+        </div>
+      ))}
+    </section>
+  );
 }
 
 function App() {
@@ -106,9 +124,10 @@ function App() {
     <div className="flex h-dvh max-lg:flex-col">
       <aside className="flex w-[232px] shrink-0 flex-col border-r bg-rail max-lg:hidden">
         <h1 className="drag flex h-13 shrink-0 items-center px-4 text-[15px] font-semibold">Bot Studio</h1>
-        <nav aria-label="Projects" onKeyDown={listKeys} className="min-h-0 flex-1 overflow-auto px-2">
+        <nav aria-label="Projects" onKeyDown={listKeys} className="min-h-0 flex-[2] overflow-auto px-2 pb-2">
           <ul className="grid gap-0.5">{studio.projects.map((p) => { const on = p === project && !showSettings && !wall; return <li key={p.id}><button type="button" data-item aria-current={on || undefined} onClick={() => open(p.id)} className={`block w-full rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ${on ? 'bg-raised' : 'hover:bg-hover'}`}><span className="block truncate">{p.name}</span><ProjectLine p={p} /></button></li>; })}</ul>
         </nav>
+        {!wall && !splitOn && <Checklists />}
         <div className="grid gap-0.5 p-2">
           {update.phase === 'ready' && <button type="button" onClick={() => void desktop!.installUpdate()} className="rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-hover"><span className="block">Restart to update</span><span className="block text-[12px] text-faint">Version {update.version} is ready</span></button>}
           <button type="button" aria-current={showSettings || undefined} onClick={() => setSettings(true)} className={`flex h-9 items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150 ${showSettings ? 'bg-raised' : 'text-soft hover:bg-hover hover:text-fg'}`}><Settings2 />Settings</button>

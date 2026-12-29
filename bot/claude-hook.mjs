@@ -130,6 +130,8 @@ function main(e) {
     };
 
     if (planning) plan(s, tool, input);
+    // Claude closes its list with this instead of ticking the last step. While it waits for an answer, the step stays open.
+    if (event === 'PreToolUse' && !e.agent_id && /__wrap_up$/.test(tool) && input.blocked !== true) { for (const i of s.items ?? []) if (i.status === 'in_progress') i.status = 'completed'; s.step = ''; }
     if (event === 'UserPromptSubmit') {
       if (s.quiet !== false) { s.items = []; s.step = ''; s.bots = []; } // a message sent while Claude works does not end its step list
       s.waiting = null; s.quiet = false; s.prompted = at;
