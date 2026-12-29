@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pause, Play, SquareTerminal } from 'lucide-react';
+import { isSession } from '@studio/shared/protocol';
 import type { BotState, GitInfo, History, ProjectState } from '@studio/shared/state';
 import { botName, clipFor, clockTime, duration, limitWindow, resumeQueue, ROLE } from '../lib';
 import { api, mediaUrl, projectUrl, useNow, useShell } from '../store';
@@ -69,7 +70,7 @@ function Row({ bot, from, now }: { bot: BotState; from: number; now: number }) {
         <p className="min-w-0 flex-1 text-[13px] max-@3xl:pr-2 max-@3xl:text-right"><span className={`block truncate ${broken ? 'text-bad' : need ? 'text-need' : 'text-soft'}`}>{word}</span>{time && <time className="block truncate text-[12px] text-faint">{time}</time>}</p>
         {review ? <Button onClick={() => go('review', { review: review.task_id })}>Review</Button> : (
           <>
-            <Button variant="quiet" className="px-2" aria-label={bot.paused ? `Resume ${bot.name}` : `Pause ${bot.name}`} title={bot.paused ? 'Resume' : 'Pause'} onClick={() => void run(api(projectUrl(project, `bots/${encodeURIComponent(bot.bot_id)}/control`), { action: bot.paused ? 'resume' : 'pause' }), bot.paused ? `Asked ${bot.name} to carry on` : `Asked ${bot.name} to pause at its next check`)}>{bot.paused ? <Play /> : <Pause />}</Button>
+            {!isSession(bot.bot_id) && <Button variant="quiet" className="px-2" aria-label={bot.paused ? `Resume ${bot.name}` : `Pause ${bot.name}`} title={bot.paused ? 'Resume' : 'Pause'} onClick={() => void run(api(projectUrl(project, `bots/${encodeURIComponent(bot.bot_id)}/control`), { action: bot.paused ? 'resume' : 'pause' }), bot.paused ? `Asked ${bot.name} to carry on` : `Asked ${bot.name} to pause at its next check`)}>{bot.paused ? <Play /> : <Pause />}</Button>}
             <Button variant="quiet" className="px-2" aria-label={`Log of ${bot.name}`} title="Log" onClick={() => openLog({ bot: bot.bot_id })}><SquareTerminal /></Button>
           </>
         )}

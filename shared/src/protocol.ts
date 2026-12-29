@@ -9,6 +9,9 @@ const id = z.string().regex(ID_PATTERN, 'use letters, digits, dot, dash or under
 const time = z.iso.datetime({ offset: true });
 const relPath = z.string().min(1).max(500);
 
+/** Ids the Claude Code hook gives to sessions. */
+export const isSession = (botId: string) => /^claude-[0-9a-f]{8}$/.test(botId);
+
 export const BOT_ROLES = ['ideas', 'qa', 'exploit', 'balance', 'art_review', 'asset_builder', 'animation', 'research', 'other'] as const;
 export const BOT_STATUSES = ['running', 'waiting_approval', 'rate_limited', 'error', 'idle'] as const;
 export const RUN_KINDS = ['qa', 'exploit', 'render_shot', 'balance'] as const;

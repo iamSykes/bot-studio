@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { watch, type FSWatcher } from 'chokidar';
-import { Approval, Clip, Control, Finding, Heartbeat, Review, Run, type Decision } from '@studio/shared/protocol';
+import { Approval, Clip, Control, Finding, Heartbeat, isSession, Review, Run, type Decision } from '@studio/shared/protocol';
 import type { LaneStep, StudioAlert, ClipState, FileEntry, LogLine, ProjectState, ReviewState } from '@studio/shared/state';
 import { Capture, type FfmpegInfo, type RawWindow } from './capture.ts';
 import { describeError, ROOT, type Config, type ProjectConfig } from './config.ts';
@@ -138,9 +138,9 @@ export class Project {
     await this.watcher?.close();
   }
 
-  /** Called every 2 seconds with all open windows and the ones that belong to this project. */
-  follow(all: RawWindow[], mine: RawWindow[]) {
-    if (!this.ready || this.closed || !this.capture.follow(all, mine)) return;
+  /** Called every 2 seconds with the open windows that belong to this project. */
+  follow(mine: RawWindow[]) {
+    if (!this.ready || this.closed || !this.capture.follow(mine)) return;
     // Bots often start a test first and the game after it, so catch up on a test that is already running.
     const run = [...this.runs.values()].find((r) => this.isTest(r) && r.status === 'running' && !this.overdue(r) && ![...this.clips.values()].some((c) => c.run_id === r.run_id));
     if (run && this.hooks.config().autoRecord) this.capture.startRecording({ run_id: run.run_id, title: run.title, auto: true }).catch(() => {});
@@ -325,7 +325,15 @@ export class Project {
 
   get watchdog() { return this.cfg.watchdogSeconds ?? this.hooks.config().watchdogSeconds; }
   private overdue = (r: Run) => r.status === 'running' && Date.now() - Date.parse(r.started_at) > this.watchdog * 1000;
-  private stale = (b: Heartbeat) => b.status !== 'idle' && b.status !== 'rate_limited' && Date.now() - Date.parse(b.updated_at) > this.hooks.config().staleAfterSeconds * 1000;
+  private stale = (b: Heartbeat) => b.status !== 'idle' && b.status !== 'rate_limited' && !(isSession(b.bot_id) && b.status === 'waiting_approval') && Date.now() - Date.parse(b.updated_at) > this.hooks.config().staleAfterSeconds * 1000;
+
+  /** Claude Code sessions report under a new id each time, so old ones make room. Files of other bots are never removed. */
+  private dropOldSessions() {
+    for (const b of this.bots.values()) {
+      if (!isSession(b.bot_id) || Date.now() - Date.parse(b.updated_at) < (b.status === 'running' ? 3600_000 : LANE_MS)) continue;
+      for (const f of [`heartbeats/${b.bot_id}.json`, `logs/${b.bot_id}.log`]) try { fs.rmSync(path.join(this.studio, f), { force: true }); } catch { /* in use: next time */ }
+    }
+  }
 
   /** Once a second: time-based flags and project files outside .studio. */
   tick() {
@@ -334,6 +342,7 @@ export class Project {
     const late = [...this.runs.values()].filter(this.overdue);
     for (const r of late) if (!this.alerted.has(r.run_id)) { this.alerted.add(r.run_id); this.alert('watchdog', `${r.title} passed its time limit`, `Running for more than ${Math.round(this.watchdog / 60)} minutes`); this.event('watchdog', `Over ${this.watchdog}s: ${r.title}`, r.bot_id); }
     const flags = [...late.map((r) => r.run_id), '|', ...[...this.bots.values()].filter(this.stale).map((b) => b.bot_id)].join();
+    if (this.ticks % 60 === 0) this.dropOldSessions();
     const shots = this.ticks++ % 5 === 0 && this.scanGallery();
     const files = this.scanArtifacts(), work = this.readActivity();
     if (work || files || shots || flags !== this.flags) { this.flags = flags; this.touch(); }

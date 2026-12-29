@@ -17,6 +17,7 @@ node .studio/studio.mjs wait sh010-jump
 ```
 
 - Report when you start a task, when it changes, at least every 5 minutes during long work, and `idle` when you finish.
+- A Claude Code session may already report by itself. Once you use `status`, your own bot takes its place.
 - `wait` prints the decision. Exit code 2 means there is no decision yet: run it again. It never means yes.
 - If a command prints `PAUSED`, finish the current step and stop.
 

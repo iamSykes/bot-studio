@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, Circle, RefreshCw, Square } from 'lucide-react';
+import { ChevronLeft, Circle, Square } from 'lucide-react';
 import type { Severity } from '@studio/shared/protocol';
-import type { CaptureMethod, ClipState, FindingState, WindowInfo } from '@studio/shared/state';
+import type { CaptureMethod, ClipState, FindingState } from '@studio/shared/state';
 import { botName, clipFor, clockTime, dateTime, duration } from '../lib';
 import { api, mediaUrl, projectUrl, useNow, useShell, useStudio } from '../store';
 import { LiveView } from '../LiveView';
@@ -48,30 +48,16 @@ function Clip({ playing, onSeek }: { playing: NonNullable<Playing>; onSeek: (at:
 }
 
 function Source() {
-  const { project, run, toast, go } = useShell();
+  const { project, run, go } = useShell();
   const { ffmpeg } = useStudio().studio!;
   const now = useNow();
-  const [windows, setWindows] = useState<WindowInfo[] | null>(null);
-  const [busy, setBusy] = useState(false);
   const cap = project.capture;
-  const refresh = useCallback(() => { setBusy(true); api<WindowInfo[]>('/api/windows').then(setWindows).catch((e: Error) => toast(e.message)).finally(() => setBusy(false)); }, [toast]);
-  useEffect(() => { if (ffmpeg.available) refresh(); }, [ffmpeg.available, refresh]);
   if (!ffmpeg.available) return null;
-  const pick = async (hwnd: string | null, method?: CaptureMethod) => { setBusy(true); await run(api(projectUrl(project, 'capture'), { hwnd, method })); setBusy(false); };
-  const option = (w: WindowInfo) => <option key={w.hwnd} value={w.hwnd}>{w.title}{w.minimized ? ' (minimized)' : ''}</option>;
-  const games = windows?.filter((w) => w.suggested) ?? [], others = windows?.filter((w) => !w.suggested) ?? [];
-  const locked = busy || !!cap.recording;
   return (
     <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 px-2 max-lg:py-1">
       <Button variant="quiet" onClick={() => go('theater')}><ChevronLeft />All live</Button>
-      <Select aria-label="Window to watch" className="min-w-40 flex-1" disabled={locked} value={cap.manual ? (cap.target?.hwnd ?? '') : ''} onChange={(e) => void pick(e.target.value || null)}>
-        <option value="">Automatic{!cap.manual && cap.target ? `, ${cap.target.title}` : ''}</option>
-        {cap.manual && cap.target && !windows?.some((w) => w.hwnd === cap.target?.hwnd) && <option value={cap.target.hwnd}>{cap.target.title}</option>}
-        {games.length > 0 && <optgroup label="Games and tools">{games.map(option)}</optgroup>}
-        <optgroup label="Other windows">{others.map(option)}</optgroup>
-      </Select>
-      <Button variant="quiet" className="px-2" aria-label="Look for windows again" title="Look for windows again" disabled={busy} onClick={refresh}><RefreshCw /></Button>
-      {cap.target && <Select aria-label="Capture method" title="Black picture? Try another method" disabled={locked} value={cap.method ?? ''} onChange={(e) => void pick(cap.target!.hwnd, e.target.value as CaptureMethod)}>{ffmpeg.methods.map((m) => <option key={m} value={m}>{METHOD[m]}</option>)}</Select>}
+      <span className="flex-1" />
+      {cap.target && <Select aria-label="Capture method" title="Black picture? Try another method" disabled={!!cap.recording} value={cap.method ?? ''} onChange={(e) => void run(api(projectUrl(project, 'capture'), { method: e.target.value }))}>{ffmpeg.methods.map((m) => <option key={m} value={m}>{METHOD[m]}</option>)}</Select>}
       {cap.recording ? <Button variant="danger" onClick={() => void run(api(projectUrl(project, 'record'), { action: 'stop' }), 'Clip saved')}><Square className="fill-current" />Stop <time>{duration(now - Date.parse(cap.recording.started_at))}</time></Button>
         : <Button disabled={!cap.target} onClick={() => void run(api(projectUrl(project, 'record'), { action: 'start' }))}><Circle className="fill-bad text-bad" />Record</Button>}
     </div>

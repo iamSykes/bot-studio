@@ -46,6 +46,10 @@ export function Settings({ run }: { run: (a: Promise<unknown>, done?: string) =>
         {desktop ? <div><Button disabled={off} onClick={async () => { const p = await desktop!.pickFolder(); if (p) void add(p); }}>Connect a folder</Button></div>
           : <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void add(folder); }}><input aria-label="Project folder" placeholder="C:\Games\MyGame" disabled={off} value={folder} onChange={(e) => setFolder(e.target.value)} className="h-8 min-w-0 flex-1 rounded-lg bg-well px-3 placeholder:text-faint disabled:opacity-40" /><Button type="submit" disabled={off || !folder}>Connect</Button></form>}
       </Group>
+      <Group title="Claude Code">
+        <Line label="Show Claude sessions by themselves" note="Any Claude Code session that works on a connected project appears here"><Switch label="Show Claude sessions by themselves" disabled={off} on={info.claude.on} onChange={async (v) => { await run(api('/api/settings/claude', { on: v }), v ? 'Sessions report from now on' : 'Sessions no longer report'); load(); }} /></Line>
+        <p className="text-[13px] text-faint">This adds hooks to <Code>{info.claude.file}</Code>. Your other hooks stay as they are</p>
+      </Group>
       <Group title="Testing">
         <Line label="Record tests" note="Saves a clip of every QA and exploit run while the game window is open"><Switch label="Record tests" disabled={off} on={info.autoRecord} onChange={(v) => void save({ autoRecord: v })} /></Line>
         <Line label="Time limit for a run" note="You are told when a test or render takes longer"><Minutes label="Time limit for a run in minutes" value={info.watchdogSeconds} disabled={off} onSave={(v) => void save({ watchdogSeconds: v })} /></Line>

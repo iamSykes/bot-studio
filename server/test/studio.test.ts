@@ -10,7 +10,7 @@ import { Approval, Control, Finding, Heartbeat, ID_PATTERN, Review, Run } from '
 import type { GitInfo, ProjectState, ServerMessage, SettingsInfo, StudioAlert } from '@studio/shared/state';
 import { newer } from '../../desktop/updater.ts';
 import { createStudio } from '../src/app.ts';
-import { JpegSplitter, listWindows, ownerOf } from '../src/capture.ts';
+import { JpegSplitter, ownerOf } from '../src/capture.ts';
 import { ROOT } from '../src/config.ts';
 import { remoteAllowed } from '../src/security.ts';
 
@@ -37,7 +37,7 @@ before(async () => {
   fs.writeFileSync(path.join(proj, 'secret.txt'), 'no');
   fs.writeFileSync(path.join(tmp, 'outside.png'), 'x');
   fs.writeFileSync(cfgFile, JSON.stringify(baseCfg));
-  studio = await createStudio({ configFile: cfgFile, dataDir: path.join(tmp, 'data'), onAlert: (a) => alerts.push(a) });
+  studio = await createStudio({ configFile: cfgFile, dataDir: path.join(tmp, 'data'), claudeSettings: path.join(tmp, 'claude/settings.json'), onAlert: (a) => alerts.push(a) });
   base = `http://127.0.0.1:${await studio.listen()}`;
 });
 after(async () => { await studio.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -205,6 +205,86 @@ test('settings connect and disconnect a folder without touching it, only from th
   await post('/api/settings', { autoRecord: true });
 });
 
+test('Claude Code sessions report by themselves', async () => {
+  const home = path.join(tmp, 'hook'), parent = tmp, config = cfgFile;
+  fs.mkdirSync(home);
+  fs.copyFileSync(path.join(ROOT, 'bot/claude-hook.mjs'), path.join(home, 'claude-hook.mjs'));
+  const send = (sid: string, hook_event_name: string, more: object = {}) => {
+    const r = spawnSync(process.execPath, [path.join(home, 'claude-hook.mjs'), config], { input: JSON.stringify({ session_id: `${sid}-0000-4000-8000-000000000000`, cwd: parent, hook_event_name, ...more }), encoding: 'utf8' });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  };
+  const hb = (id: string) => { try { return Heartbeat.parse(JSON.parse(fs.readFileSync(path.join(studioDir, 'heartbeats', `${id}.json`), 'utf8'))); } catch { return null; } };
+  const edit = { tool_name: 'Edit', tool_input: { file_path: path.join(proj, 'brief.md') } };
+  const id = 'claude-aaaaaaaa';
+
+  send('aaaaaaaa', 'UserPromptSubmit', { prompt: 'secret words' });
+  send('aaaaaaaa', 'PreToolUse', { tool_name: 'Read', tool_input: { file_path: path.join(proj, 'brief.md') } });
+  send('aaaaaaaa', 'PreToolUse', { tool_name: 'mcp__x__update_plan', tool_input: { items: [{ content: 'Fix the gate', status: 'in_progress' }, { content: 'Test the gate', status: 'pending' }] } });
+  assert.equal(hb(id), null, 'one look is not work');
+  send('aaaaaaaa', 'PreToolUse', edit);
+  assert.deepEqual([hb(id)?.status, hb(id)?.task], ['running', 'Fix the gate']);
+  send('aaaaaaaa', 'PreToolUse', { tool_name: 'mcp__x__update_plan', tool_input: { advance: true } });
+  assert.equal(hb(id)?.task, 'Test the gate');
+  const bash = { tool_name: 'Bash', tool_input: { command: 'curl -H "token: hunter2"', description: 'Check the server' } };
+  send('aaaaaaaa', 'PermissionRequest', bash);
+  assert.deepEqual([hb(id)?.status, hb(id)?.task], ['waiting_approval', 'Check the server']);
+  send('aaaaaaaa', 'PostToolUse', edit);
+  assert.equal(hb(id)?.status, 'waiting_approval', 'another tool does not answer the question');
+  send('aaaaaaaa', 'PostToolUse', bash);
+  assert.equal(hb(id)?.status, 'running');
+  await until('session on the dashboard', () => state().bots.some((b) => b.bot_id === id));
+  send('aaaaaaaa', 'Stop');
+  assert.equal(hb(id)?.status, 'idle');
+  send('aaaaaaaa', 'UserPromptSubmit');
+  send('aaaaaaaa', 'StopFailure', { error: 'rate_limit' });
+  assert.equal(hb(id)?.status, 'rate_limited');
+  assert.ok(!/hunter2|secret words/.test(fs.readFileSync(path.join(studioDir, 'logs', `${id}.log`), 'utf8') + JSON.stringify(hb(id))));
+
+  // Reading three times counts, also through commands written the Git Bash way or relative to the folder above.
+  const unix = proj.replace(/^([A-Z]):/i, (_m, d: string) => `/${d.toLowerCase()}`).replaceAll('\\', '/');
+  for (const command of [`ls "${unix}"`, 'cat game/brief.md', `type ${proj}\\brief.md`]) { assert.equal(hb('claude-bbbbbbbb'), null); send('bbbbbbbb', 'PreToolUse', { tool_name: 'Bash', tool_input: { command, description: 'Look around' } }); }
+  assert.equal(hb('claude-bbbbbbbb')?.task, 'Look around');
+  // A bot that reports for itself takes over, and is closed when the session forgets to.
+  spawnSync(process.execPath, [path.join(studioDir, 'studio.mjs'), 'status', 'builder', 'running', 'Own words']);
+  send('bbbbbbbb', 'PreToolUse', { tool_name: 'Bash', tool_input: { command: 'node game/.studio/studio.mjs status builder running "Own words"' } });
+  assert.equal(hb('claude-bbbbbbbb'), null);
+  send('bbbbbbbb', 'SessionEnd');
+  assert.deepEqual([hb('builder')?.status, hb('builder')?.task], ['idle', 'Own words']);
+
+  // Several tools start at once: none of them may lose what another wrote.
+  await Promise.all(['Read', 'Read', 'Read', 'Read'].map((tool_name) => new Promise<void>((done) => { const p = spawn(process.execPath, [path.join(home, 'claude-hook.mjs'), config], { stdio: ['pipe', 'ignore', 'ignore'] }); p.on('close', () => done()); p.stdin.end(JSON.stringify({ session_id: 'cccccccc-1', cwd: parent, hook_event_name: 'PreToolUse', tool_name, tool_input: { file_path: path.join(proj, 'brief.md') } })); })));
+  assert.equal((JSON.parse(fs.readFileSync(path.join(home, 'claude-sessions/cccccccc.json'), 'utf8')) as { score: { game: number } }).score.game, 4);
+  send('dddddddd', 'PreToolUse', { tool_name: 'Edit', tool_input: { file_path: path.join(tmp, 'gamer/x.txt') } });
+  assert.equal(hb('claude-dddddddd'), null, 'a folder with a similar name is not the project');
+
+  put(`heartbeats/${id}.json`, { ...hb(id), status: 'idle', updated_at: now(-7 * 3600) });
+  await until('old session loaded', () => state().bots.some((b) => b.bot_id === id && b.status === 'idle'));
+  (studio.projects.get('game') as unknown as { dropOldSessions(): void }).dropOldSessions();
+  await until('old session gone', () => !state().bots.some((b) => b.bot_id === id));
+  assert.ok(hb('builder'), 'other bots stay');
+});
+
+test('the Claude Code switch adds and removes only its own hooks', async () => {
+  const file = path.join(tmp, 'claude/settings.json');
+  const mine = { model: 'opus', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node', args: ['C:/other/forward.js'], timeout: 5 }] }], SessionStart: [{ matcher: 'x', hooks: [{ type: 'command', command: 'a.bat' }] }] }, autoUpdatesChannel: 'latest' };
+  const text = JSON.stringify(mine, null, 2) + '\n', on = (v: boolean) => post('/api/settings/claude', { on: v });
+  const shown = async () => ((await (await fetch(`${base}/api/settings`)).json()) as SettingsInfo).claude.on;
+  assert.equal((await on(true)).status, 409, 'Claude Code is not set up');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, '{ broken');
+  assert.equal((await on(true)).status, 409);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ broken');
+  fs.writeFileSync(file, text);
+  assert.equal(await shown(), false);
+  for (let i = 0; i < 2; i++) assert.equal((await on(true)).status, 200);
+  assert.equal(await shown(), true);
+  const got = JSON.parse(fs.readFileSync(file, 'utf8')) as { hooks: Record<string, { hooks: { args?: string[] }[] }[]> };
+  assert.deepEqual([got.hooks.Stop!.length, got.hooks.PreToolUse!.length, got.hooks.Stop![0]], [2, 1, mine.hooks.Stop[0]]);
+  assert.ok(fs.existsSync(got.hooks.PreToolUse![0]!.hooks[0]!.args![0]!));
+  assert.equal((await on(false)).status, 200);
+  assert.equal(fs.readFileSync(file, 'utf8'), text, 'exactly as before');
+});
+
 test('git shows commits and changes', async () => {
   const git = (...a: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-C', proj, ...a]).status, 0, a.join(' '));
   git('init', '-q'); git('add', 'brief.md'); git('commit', '-qm', 'First');
@@ -251,13 +331,14 @@ test('JPEG frames are rebuilt from any chunk boundary', () => {
 
 const hasPlayer = process.platform === 'win32' && spawnSync('ffplay', ['-version']).status === 0;
 test('a real window is streamed, and a test run records a clip by itself', { skip: !hasPlayer && 'needs Windows with ffplay' }, async () => {
-  const title = `StudioTest${process.pid}`;
-  const player = spawn('ffplay', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30', '-window_title', title, '-t', '60', '-autoexit'], { stdio: 'ignore' });
+  // A window counts only when its program was started from the project, so this one pretends to be Blender with a file from there.
+  const title = `StudioTest${process.pid} ${path.join(proj, 'scene')}`, exe = path.join(tmp, 'blender-test.exe');
+  const real = fs.realpathSync(spawnSync('where', ['ffplay'], { encoding: 'utf8' }).stdout.split(/\r?\n/)[0]!);
+  try { fs.linkSync(real, exe); } catch { fs.copyFileSync(real, exe); }
+  const player = spawn(exe, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30', '-window_title', title, '-t', '60', '-autoexit'], { stdio: 'ignore' });
   try {
-    let hwnd = '';
-    for (let i = 0; i < 15 && !hwnd; i++) { hwnd = (await listWindows()).find((w) => w.title === title)?.hwnd ?? ''; if (!hwnd) await new Promise((r) => setTimeout(r, 300)); }
-    assert.ok(hwnd, 'test window listed');
-    assert.equal((await post('/api/projects/game/capture', { hwnd })).status, 200);
+    await until('the project\'s window is found', () => state().capture.target?.title === title, 15000);
+    assert.equal((await post('/api/projects/game/capture', { hwnd: '1' })).status, 400, 'no window can be chosen');
     const live = new WebSocket(`${base.replace('http', 'ws')}/live/game`);
     let frames = 0;
     live.on('message', (d: Buffer) => { if (d[0] === 0xff && d[1] === 0xd8) frames++; });

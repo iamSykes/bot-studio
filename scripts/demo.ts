@@ -152,7 +152,7 @@ function checkApprovals() {
   }
 }
 
-// ---------- A 40 second QA run every 90 seconds. It is recorded if you picked a window. ----------
+// ---------- A 40 second QA run every 90 seconds. ----------
 let qaCount = 0;
 function qaRun() {
   if (qa.paused) return;

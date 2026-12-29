@@ -20,7 +20,7 @@ await bundle.write({ dir: STAGE, format: 'esm', entryFileNames: '[name].js', chu
 await bundle.close();
 copy('desktop/preload.cjs', 'preload.cjs');
 copy('desktop/icon.png', 'icon.png');
-for (const f of ['web/dist', 'BOT_PROTOCOL.md', 'bot/studio.mjs', 'server/scripts/list-windows.ps1']) copy(f, path.join('studio', f));
+for (const f of ['web/dist', 'BOT_PROTOCOL.md', 'bot/studio.mjs', 'bot/claude-hook.mjs', 'server/scripts/list-windows.ps1']) copy(f, path.join('studio', f));
 const sqlite = 'node_modules/better-sqlite3';
 for (const f of ['lib', 'LICENSE', 'prebuilds/win32-x64.node']) copy(`${sqlite}/${f}`, `${sqlite}/${f}`);
 const { name, version, main, license } = JSON.parse(fs.readFileSync(path.join(ROOT, sqlite, 'package.json'), 'utf8'));

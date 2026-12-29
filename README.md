@@ -12,7 +12,9 @@ Live view and recording need ffmpeg: `winget install Gyan.FFmpeg`
 
 Open **Settings**, then **Connect a folder**. Bot Studio adds a `.studio/` folder to the project, which keeps itself out of Git. Disconnecting never deletes anything.
 
-Bots appear once they report. Give them this rule, for example in the project's `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`:
+Claude Code sessions appear by themselves when **Settings > Claude Code** is on. It adds hooks to your Claude Code settings and keeps your other ones. A session shows up in a project once it works in that folder, changes a file there, or has read from it three times. Only Claude's own step names and file names are written down, never your messages or commands. A backup of the settings file is kept in `%APPDATA%\Bot Studio\data`.
+
+Other bots appear once they report. Give them this rule, for example in the project's `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`:
 
 > Report your work to Bot Studio. Read .studio/BOT_PROTOCOL.md and use the .studio/studio.mjs commands in it.
 
@@ -27,7 +29,7 @@ Bots appear once they report. Give them this rule, for example in the project's 
 
 **Split** keeps the live projects beside any view. Esc closes the log and Settings.
 
-Theater finds windows by itself. A game or Blender window belongs to a project when it was started from that project's folder. Roblox Studio and Blender do not always say which file is open, so then the window goes to your only project of that kind. A project without a window counts as live for 10 minutes after a file changes, and shows its newest picture. To choose a window yourself, open the project in Theater.
+Theater finds windows by itself. A game or Blender window belongs to a project when it was started from that project's folder. Roblox Studio and Blender do not always say which file is open, so then the window goes to your only project of that kind. A project without a window counts as live for 10 minutes after a file changes, and shows its newest picture. Other windows are never shown.
 
 If a live window is black, choose another method next to it. **Window** follows one window, even behind others. **Screen area** records that part of the screen, with anything on top of it. **Classic** works with old versions of ffmpeg.
 

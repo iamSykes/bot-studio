@@ -19,15 +19,8 @@ export interface FileEntry { path: string; mtime: number; size: number }
 export interface Issue { file: string; message: string }
 
 export type CaptureMethod = 'gfxcapture' | 'ddagrab' | 'gdigrab';
-export interface WindowInfo {
-  hwnd: string; title: string; process: string;
-  x: number; y: number; width: number; height: number; monitor: number;
-  minimized: boolean; suggested: boolean;
-}
 export interface CaptureState {
   target: { hwnd: string; title: string; process: string } | null;
-  /** Picked by a person. Otherwise the studio follows the project's own window. */
-  manual: boolean;
   method: CaptureMethod | null;
   live: boolean;
   fps: number;
@@ -69,7 +62,7 @@ export type ServerMessage =
   | { type: 'log'; project: string; bot: string; lines: LogLine[]; reset: boolean };
 
 export interface GitInfo { branch: string; commits: { hash: string; at: string; subject: string }[]; changed: string[]; diff: string; truncated: boolean }
-export interface SettingsInfo { file: string; editable: boolean; watchdogSeconds: number; staleAfterSeconds: number; autoRecord: boolean; remoteAccess: 'off' | 'tailscale' | 'lan'; pin: boolean; projects: { id: string; name: string; kind: string; path: string }[] }
+export interface SettingsInfo { file: string; editable: boolean; watchdogSeconds: number; staleAfterSeconds: number; autoRecord: boolean; claude: { on: boolean; file: string }; remoteAccess: 'off' | 'tailscale' | 'lan'; pin: boolean; projects: { id: string; name: string; kind: string; path: string }[] }
 export interface StudioAlert { kind: 'review' | 'critical' | 'watchdog' | 'error'; project: string; title: string; body: string }
 
 export interface HistoryEvent { id: number; ts: string; type: string; bot_id: string | null; message: string }

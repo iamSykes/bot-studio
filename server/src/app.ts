@@ -9,7 +9,8 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { z } from 'zod';
 import { DECISIONS } from '@studio/shared/protocol';
 import type { GitInfo, SettingsInfo, StudioAlert, ServerMessage, StudioState } from '@studio/shared/state';
-import { CaptureError, detectFfmpeg, listWindows, ownerOf, WindowWatch } from './capture.ts';
+import { CaptureError, detectFfmpeg, ownerOf, WindowWatch } from './capture.ts';
+import { ClaudeReports } from './claude.ts';
 import { configPath, describeError, detectKind, editConfig, loadConfig, ROOT, type Config } from './config.ts';
 import { Store } from './db.ts';
 import { readText, resolveInside } from './files.ts';
@@ -24,12 +25,15 @@ class HttpError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
-export async function createStudio(opts: { configFile?: string; dataDir?: string; onAlert?: (a: StudioAlert) => void } = {}) {
+export async function createStudio(opts: { configFile?: string; dataDir?: string; claudeSettings?: string; onAlert?: (a: StudioAlert) => void } = {}) {
   const file = opts.configFile ?? configPath();
   let cfg: Config = loadConfig(file);
   let configError: string | null = null;
   const bound = { lan: cfg.ALLOW_LAN_BIND, port: cfg.port }; // changing these needs a restart
-  const store = new Store(path.join(opts.dataDir ?? process.env.STUDIO_DATA_DIR ?? path.join(ROOT, 'data'), 'studio.db'));
+  const dataDir = opts.dataDir ?? process.env.STUDIO_DATA_DIR ?? path.join(ROOT, 'data');
+  const store = new Store(path.join(dataDir, 'studio.db'));
+  const claude = new ClaudeReports({ dataDir, config: file, settings: opts.claudeSettings });
+  try { claude.refresh(); } catch (e) { console.error(`Claude Code reports: ${describeError(e)}`); }
   let ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
   const lock = new PinLock(() => cfg.pin);
   const projects = new Map<string, Project>();
@@ -95,7 +99,7 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   }));
   const windows = new WindowWatch((list) => {
     const owners = new Map(list.map((w) => [w.hwnd, ownerOf(w, cfg.projects)]));
-    for (const p of projects.values()) p.follow(list, list.filter((w) => owners.get(w.hwnd) === p.cfg.id));
+    for (const p of projects.values()) p.follow(list.filter((w) => owners.get(w.hwnd) === p.cfg.id));
   });
   const ticker = setInterval(() => { for (const p of projects.values()) p.tick(); }, 1000);
 
@@ -128,15 +132,14 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   const queryPath = (req: Request) => z.string().min(1).max(500).parse(req.query.path);
 
   app.get('/api/state', (_req, res) => { res.json(snapshot()); });
-  app.get('/api/windows', async (_req, res) => { res.json(await listWindows()); });
   app.post('/api/ffmpeg/recheck', async (_req, res) => {
     ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
     broadcast({ type: 'studio', state: globals() });
     res.json({ available: ffmpeg.available });
   });
-  app.post('/api/projects/:id/capture', async (req, res) => {
-    const b = z.object({ hwnd: z.string().regex(/^\d{1,20}$/).nullable(), method: z.enum(['gfxcapture', 'ddagrab', 'gdigrab']).optional() }).parse(req.body);
-    await project(req).capture.setTarget(b.hwnd, b.method);
+  app.post('/api/projects/:id/capture', (req, res) => {
+    const { method } = z.object({ method: z.enum(['gfxcapture', 'ddagrab', 'gdigrab']) }).parse(req.body);
+    project(req).capture.setMethod(method);
     res.json({ ok: true });
   });
   app.post('/api/projects/:id/record', async (req, res) => {
@@ -195,7 +198,7 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   const local = (req: Request) => remoteAllowed(req.socket.remoteAddress, { ALLOW_LAN_BIND: false, remoteAccess: 'tailscale' }) && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
   const mustBeLocal = (req: Request) => { if (!local(req)) throw new HttpError(403, 'Settings can only be changed on the PC running the studio.'); };
   app.get('/api/settings', (req, res) => {
-    const info: SettingsInfo = { file, editable: local(req), watchdogSeconds: cfg.watchdogSeconds, staleAfterSeconds: cfg.staleAfterSeconds, autoRecord: cfg.autoRecord, remoteAccess: bound.lan ? cfg.remoteAccess : 'off', pin: cfg.pin !== '', projects: cfg.projects.map(({ id, name, kind, path: p }) => ({ id, name, kind, path: p })) };
+    const info: SettingsInfo = { file, editable: local(req), watchdogSeconds: cfg.watchdogSeconds, staleAfterSeconds: cfg.staleAfterSeconds, autoRecord: cfg.autoRecord, claude: { on: claude.on, file: claude.file }, remoteAccess: bound.lan ? cfg.remoteAccess : 'off', pin: cfg.pin !== '', projects: cfg.projects.map(({ id, name, kind, path: p }) => ({ id, name, kind, path: p })) };
     res.json(info);
   });
   app.post('/api/settings', async (req, res) => {
@@ -203,6 +206,12 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     const b = z.object({ watchdogSeconds: z.number().min(10).max(86400), staleAfterSeconds: z.number().min(30).max(86400), autoRecord: z.boolean() }).partial().parse(req.body);
     editConfig(file, (raw) => Object.assign(raw, b));
     await applyConfig();
+    res.json({ ok: true });
+  });
+  app.post('/api/settings/claude', async (req, res) => {
+    mustBeLocal(req);
+    const { on } = z.object({ on: z.boolean() }).parse(req.body);
+    try { await claude.set(on); } catch (e) { throw new HttpError(409, describeError(e)); }
     res.json({ ok: true });
   });
   app.post('/api/settings/projects', async (req, res) => {

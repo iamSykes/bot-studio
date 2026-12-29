@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import type { WebSocket } from 'ws';
 import type { Clip } from '@studio/shared/protocol';
-import type { CaptureMethod, CaptureState, StudioState, WindowInfo } from '@studio/shared/state';
+import type { CaptureMethod, CaptureState, StudioState } from '@studio/shared/state';
 import { ROOT } from './config.ts';
 import { writeJsonAtomic } from './files.ts';
 
@@ -13,7 +13,11 @@ const run = promisify(execFile);
 const PREVIEW_FPS = 24;
 const RECORD_FPS = 30;
 
-export type RawWindow = Omit<WindowInfo, 'suggested'> & { monitorWidth: number; monitorHeight: number; command: string };
+export interface RawWindow {
+  hwnd: string; title: string; process: string; command: string;
+  x: number; y: number; width: number; height: number;
+  monitor: number; monitorWidth: number; monitorHeight: number; minimized: boolean;
+}
 export type FfmpegInfo = StudioState['ffmpeg'] & { bin: string };
 
 export async function detectFfmpeg(configured: string): Promise<FfmpegInfo> {
@@ -31,18 +35,11 @@ export async function detectFfmpeg(configured: string): Promise<FfmpegInfo> {
   } catch { return none; }
 }
 
-const SUGGESTED = /^(RobloxStudio|RobloxPlayer|javaw?$|Minecraft|blender)/i;
-
 async function rawWindows(): Promise<RawWindow[]> {
   if (process.platform !== 'win32') return [];
   const script = path.join(ROOT, 'server/scripts/list-windows.ps1');
   const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { windowsHide: true, timeout: 20000, maxBuffer: 4 << 20 });
   return JSON.parse(stdout) as RawWindow[];
-}
-
-export async function listWindows(): Promise<WindowInfo[]> {
-  const all = (await rawWindows()).map(({ monitorWidth: _w, monitorHeight: _h, command: _c, ...w }) => ({ ...w, suggested: SUGGESTED.test(w.process) || /\bminecraft\b/i.test(w.title) }));
-  return all.sort((a, b) => Number(b.suggested) - Number(a.suggested) || a.title.localeCompare(b.title));
 }
 
 /** Which project a game window belongs to, or null when that is not certain. */
@@ -84,7 +81,7 @@ async function inputArgs(method: CaptureMethod, hwnd: string, fps: number): Prom
   if (method === 'gdigrab') return ['-f', 'gdigrab', '-framerate', String(fps), '-i', `hwnd=${hwnd}`];
   // ddagrab copies a rectangle of the desktop, so it needs the window's current place on its monitor.
   const w = (await rawWindows()).find((x) => x.hwnd === hwnd);
-  if (!w) throw new CaptureError('That window is no longer open. Pick another one.');
+  if (!w) throw new CaptureError('That window is no longer open.');
   if (w.minimized) throw new CaptureError('That window is minimized. Restore it, then try again.');
   const x = Math.max(0, w.x), y = Math.max(0, w.y);
   const width = (Math.min(w.monitorWidth, w.x + w.width) - x) & ~1, height = (Math.min(w.monitorHeight, w.y + w.height) - y) & ~1;
@@ -124,7 +121,6 @@ interface Deps {
 export class Capture {
   private target: CaptureState['target'] = null;
   private method: CaptureMethod | null = null;
-  private manual = false;
   private viewers = new Set<WebSocket>();
   private preview: ChildProcess | null = null;
   private generation = 0;
@@ -140,19 +136,17 @@ export class Capture {
   constructor(deps: Deps) { this.deps = deps; }
 
   state(): CaptureState {
-    return { target: this.target, manual: this.manual, method: this.method, live: this.live, fps: this.fps, recording: this.recorder?.info ?? null, error: this.error };
+    return { target: this.target, method: this.method, live: this.live, fps: this.fps, recording: this.recorder?.info ?? null, error: this.error };
   }
   get recording() { return this.recorder?.info ?? null; }
   get ready() { return this.deps.ffmpeg().available && !!this.target && !!this.method; }
 
-  /** Follows the project's own window as it opens and closes. A window a person picked stays until it closes. Returns true for a new window. */
-  follow(all: RawWindow[], mine: RawWindow[]): boolean {
+  /** Follows the project's own window as it opens and closes. Returns true for a new window. */
+  follow(mine: RawWindow[]): boolean {
     const method = this.deps.ffmpeg().methods[0];
     if (this.recorder || !method) return false;
-    const open = all.find((w) => w.hwnd === this.target?.hwnd);
-    if (this.manual && !open) this.manual = false;
     const usable = mine.filter((w) => !w.minimized).sort((a, b) => b.width * b.height - a.width * a.height);
-    const next = this.manual ? open! : (usable.find((w) => w.hwnd === this.target?.hwnd) ?? usable[0]);
+    const next = usable.find((w) => w.hwnd === this.target?.hwnd) ?? usable[0];
     if (next?.hwnd === this.target?.hwnd) {
       if (next && this.target && next.title !== this.target.title) { this.target.title = next.title; this.deps.changed(); }
       return false;
@@ -165,21 +159,12 @@ export class Capture {
     return !!next;
   }
 
-  /** null goes back to following the project's own window. */
-  async setTarget(hwnd: string | null, method?: CaptureMethod) {
-    if (this.recorder) throw new CaptureError('Stop the recording before changing the window.');
-    if (hwnd === null) { this.target = null; this.method = null; this.manual = false; }
-    else {
-      const { methods, available } = this.deps.ffmpeg();
-      const chosen = method ?? methods[0];
-      if (!available || !chosen) throw new CaptureError('ffmpeg is not available, so windows cannot be captured.');
-      if (!methods.includes(chosen)) throw new CaptureError(`This ffmpeg build has no ${chosen}.`);
-      const win = (await rawWindows()).find((w) => w.hwnd === hwnd);
-      if (!win) throw new CaptureError('That window is no longer open. Refresh the list and pick again.');
-      this.target = { hwnd, title: win.title, process: win.process };
-      this.method = chosen;
-      this.manual = true;
-    }
+  /** Another way to capture the same window, for when the picture is black. */
+  setMethod(method: CaptureMethod) {
+    if (this.recorder) throw new CaptureError('Stop the recording before changing the method.');
+    if (!this.deps.ffmpeg().methods.includes(method)) throw new CaptureError(`This ffmpeg build has no ${method}.`);
+    if (!this.target) throw new CaptureError('No window of this project is open.');
+    this.method = method;
     this.error = null;
     this.stopPreview();
     this.deps.changed();
@@ -253,7 +238,7 @@ export class Capture {
 
   async startRecording(opts: { run_id: string | null; title: string; auto: boolean }) {
     if (this.recorder) throw new CaptureError('A recording is already running.');
-    if (!this.target || !this.method || !this.deps.ffmpeg().available) throw new CaptureError('Pick a window to record first.');
+    if (!this.target || !this.method || !this.deps.ffmpeg().available) throw new CaptureError('No window of this project is open.');
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
     const file = `${stamp}_${opts.run_id ?? 'manual'}.mp4`;
     let finish!: () => void;
