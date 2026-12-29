@@ -59,6 +59,7 @@ export class Project {
   private galleryDirs = new Map<string, { mtime: number; files: FileEntry[] }>();
   private gallery: FileEntry[] = [];
   private ticks = 0;
+  private hasRule = false;
 
   constructor(cfg: ProjectConfig, hooks: Hooks) {
     this.cfg = cfg;
@@ -268,7 +269,9 @@ export class Project {
 
   /** Newest pictures from the project's own screenshot folders and one level below. Reads a folder only when it changed. */
   private scanGallery() {
-    let changed = false;
+    const rule = ['CLAUDE.local.md', 'CLAUDE.md', 'AGENTS.md'].some((f) => { try { return fs.readFileSync(path.join(this.cfg.path, f), 'utf8').includes('.studio/BOT_PROTOCOL.md'); } catch { return false; } });
+    let changed = rule !== this.hasRule;
+    this.hasRule = rule;
     const seen = new Set<string>();
     const visit = (rel: string, deeper: boolean) => {
       const full = resolveInside(this.cfg.path, rel);
@@ -353,6 +356,7 @@ export class Project {
         return { ...r, approval: current, pending: !current || current.decision === 'paused' };
       }).sort((a, b) => Number(b.pending) - Number(a.pending) || byTime(a.submitted_at, b.submitted_at)),
       clips: clips.sort((a, b) => byTime(a.started_at, b.started_at)),
+      has_rule: this.hasRule,
       screenshots: [...this.shots.values(), ...this.gallery].sort((a, b) => b.mtime - a.mtime).slice(0, 60),
       artifacts: this.artifacts,
       issues: [...this.issues].map(([file, message]) => ({ file, message })),

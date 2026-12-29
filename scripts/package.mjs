@@ -42,7 +42,7 @@ const unlink = () => { if (fs.lstatSync(LINK, { throwIfNoEntry: false })?.isSymb
 unlink();
 fs.mkdirSync(path.dirname(LINK), { recursive: true });
 fs.symlinkSync(path.join(ROOT, 'node_modules'), LINK, 'junction');
-const built = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', path.join(LINK, 'electron-builder/cli.js'), '--projectDir', STAGE, '--win', '--x64'], { cwd: STAGE, stdio: 'inherit' });
+const built = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', path.join(LINK, 'electron-builder/cli.js'), '--projectDir', STAGE, '--win', '--x64', '--publish', 'never'], { cwd: STAGE, stdio: 'inherit' });
 unlink();
 if (built.status) process.exit(1);
 fs.mkdirSync(path.join(ROOT, 'release'), { recursive: true });

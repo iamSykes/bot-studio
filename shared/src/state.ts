@@ -34,6 +34,8 @@ export interface CaptureState {
 }
 
 export interface ProjectState {
+  /** The project's rules already tell bots to report here. */
+  has_rule: boolean;
   id: string; name: string; kind: string; path: string;
   available: boolean;
   watchdog_seconds: number;

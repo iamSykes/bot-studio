@@ -111,14 +111,15 @@ export function Overview() {
         </section>
       ) : (
         <Empty title="No bots are reporting here yet">
+          {project.has_rule ? <p>This project's rules already tell bots to report. They show up the next time one starts working here.</p> : <>
           <p>Give your bots this rule. They show up as soon as they start working.</p>
           <p className="my-3 rounded-lg bg-well px-3 py-2.5"><Code>{RULES}</Code></p>
-          <Button onClick={() => void run(navigator.clipboard.writeText(RULES), 'Rule copied')}>Copy rule</Button>
+          <Button onClick={() => void run(navigator.clipboard.writeText(RULES), 'Rule copied')}>Copy rule</Button></>}
         </Empty>
       )}
       {pictures.length > 0 && <section className="border-t"><PaneTitle aside={`Newest ${clockTime(pictures[0]!.mtime)}`}>Latest pictures</PaneTitle><div className="flex gap-2 overflow-x-auto px-4 pb-4">{pictures.map((s) => <button key={s.path} type="button" title={s.path} aria-label={`Open ${s.path}`} onClick={() => go('files', { file: s.path })} className="h-36 shrink-0 overflow-hidden rounded-md bg-well"><img loading="lazy" src={mediaUrl(project, s.path, s.mtime)} alt="" className="h-full w-auto max-w-80 object-cover" /></button>)}</div></section>}
-      <div className="grid border-t @3xl:grid-cols-2">
-        <section className="min-w-0 @3xl:border-r"><PaneTitle>Activity</PaneTitle>
+      <div className={`grid border-t ${git ? '@3xl:grid-cols-2' : ''}`}>
+        <section className={`min-w-0 ${git ? '@3xl:border-r' : ''}`}><PaneTitle>Activity</PaneTitle>
           {history?.events.length ? <ul className="max-h-72 overflow-auto pb-2">{history.events.slice(0, 40).map((e) => <li key={e.id} className="flex gap-3 px-4 py-1 text-[13px]"><time className="w-16 shrink-0 text-faint">{clockTime(e.ts)}</time><span className="min-w-0 text-soft">{e.message}</span></li>)}</ul> : <p className="px-4 pb-4 text-[13px] text-faint">What your bots do is listed here.</p>}
         </section>
         {git && <section className="min-w-0 max-@3xl:border-t"><PaneTitle aside={git.changed.length ? `${git.changed.length} uncommitted` : 'All committed'}>Commits on {git.branch || 'this version'}</PaneTitle>
