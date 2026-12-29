@@ -37,3 +37,11 @@ export function resolveInside(root: string, rel: string): string | null {
 }
 
 export const toPosix = (p: string) => p.split(path.sep).join('/');
+
+/** Git worktrees of a project: second copies that bots work and test in. */
+export function worktrees(root: string): string[] {
+  const dir = path.join(root, '.git', 'worktrees');
+  try {
+    return fs.readdirSync(dir).flatMap((n) => { try { return [path.resolve(path.dirname(fs.readFileSync(path.join(dir, n, 'gitdir'), 'utf8').trim()))]; } catch { return []; } });
+  } catch { return []; }
+}

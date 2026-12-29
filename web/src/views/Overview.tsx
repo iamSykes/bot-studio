@@ -3,7 +3,7 @@ import { Pause, Play, SquareTerminal } from 'lucide-react';
 import { isSession } from '@studio/shared/protocol';
 import type { BotState, GitInfo, History, ProjectState } from '@studio/shared/state';
 import { botName, clipFor, clockTime, duration, limitWindow, resumeQueue, ROLE } from '../lib';
-import { api, mediaUrl, projectUrl, useNow, useShell } from '../store';
+import { api, mediaUrl, projectUrl, useNow, useShell, useStudio } from '../store';
 import { botWord, Button, Code, Empty, PaneTitle } from '../ui';
 
 export const needsYou = (p: ProjectState, b: BotState) => b.status === 'error' || b.status === 'waiting_approval' || b.stale || p.runs.some((r) => r.overdue && r.bot_id === b.bot_id);
@@ -51,6 +51,7 @@ function Track({ bot, from, now, onRun }: { bot: BotState; from: number; now: nu
 const COLS = 'grid grid-cols-[minmax(0,1fr)_auto] @3xl:grid-cols-[264px_minmax(0,1fr)_196px]';
 
 function Row({ bot, from, now }: { bot: BotState; from: number; now: number }) {
+  const title = useStudio().studio!.chats.find((c) => bot.bot_id === `claude-${c.id}`)?.title;
   const { project, openLog, go, run } = useShell();
   const need = needsYou(project, bot), late = project.runs.find((r) => r.overdue && r.bot_id === bot.bot_id);
   const review = project.reviews.find((r) => r.pending && (r.task_id === bot.waiting_task_id || r.bot_id === bot.bot_id));
@@ -62,7 +63,7 @@ function Row({ bot, from, now }: { bot: BotState; from: number; now: number }) {
   return (
     <li className={`${COLS} items-stretch border-t transition-colors duration-150 hover:bg-hover`}>
       <button type="button" data-item onClick={() => openLog({ bot: bot.bot_id })} title={bot.task} className="block w-full min-w-0 px-4 py-2 text-left">
-        <span className="flex items-baseline gap-2"><span className="truncate font-medium">{bot.name}</span><span className="truncate text-[12px] text-faint">{ROLE[bot.role]}</span></span>
+        <span className="flex items-baseline gap-2"><span className="truncate font-medium">{title || bot.name}</span><span className="shrink-0 text-[12px] text-faint">{isSession(bot.bot_id) ? 'Claude' : ROLE[bot.role]}</span></span>
         <span className="block truncate text-[13px] text-soft">{bot.task || 'No task'}</span>
       </button>
       <div className="col-span-2 row-start-2 mx-4 h-9 min-w-0 @3xl:col-span-1 @3xl:col-start-2 @3xl:row-start-1 @3xl:mx-0 @3xl:h-auto @3xl:border-l"><Track bot={bot} from={from} now={now} onRun={openRun} /></div>

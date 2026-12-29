@@ -42,19 +42,32 @@ async function rawWindows(): Promise<RawWindow[]> {
   return JSON.parse(stdout) as RawWindow[];
 }
 
-/** Which project a game window belongs to, or null when that is not certain. */
-export function ownerOf(w: Pick<RawWindow, 'process' | 'title' | 'command'>, projects: { id: string; kind: string; path: string }[]): string | null {
+interface Place { id: string; kind: string; path: string; folders?: string[] }
+/** Which project a game window belongs to and where inside it the game runs, or null when that is not certain. */
+export function ownerOf(w: Pick<RawWindow, 'process' | 'title' | 'command'>, projects: Place[]): { id: string; place: string } | null {
   if (!/^(RobloxStudio|javaw?$|blender)/i.test(w.process)) return null;
   // Gradle writes a space as @@0020 and file links write it as %20.
-  const flat = (s: string) => s.replace(/@@0020|%20/g, ' ').replace(/[\\/]+/g, '\\').toLowerCase();
-  const text = flat(`${w.command}"${w.title}"`);
-  const inside = projects.filter((p) => { const dir = flat(p.path); for (let i = text.indexOf(dir); i >= 0; i = text.indexOf(dir, i + 1)) if (/^[\\"';]/.test(text.slice(i + dir.length))) return true; return false; });
-  if (inside.length) return inside.sort((a, b) => b.path.length - a.path.length)[0]!.id;
+  const tidy = (s: string) => s.replace(/@@0020|%20/g, ' ').replace(/[\\/]+/g, '\\');
+  const text = tidy(`${w.command}"${w.title}"`), lower = text.toLowerCase();
+  let best: { id: string; place: string; length: number } | null = null;
+  for (const p of projects) for (const folder of [p.path, ...(p.folders ?? [])]) {
+    const dir = tidy(folder).toLowerCase();
+    if (best && best.length >= dir.length) continue;
+    for (let i = lower.indexOf(dir); i >= 0; i = lower.indexOf(dir, i + 1)) {
+      const rest = text.slice(i + dir.length);
+      if (!/^[\\"';]/.test(rest)) continue;
+      // The run folder stands alone in quotes, such as "...\\my-mod\\run-boss".
+      const run = [...text.matchAll(/\\([^"\\;]{1,60})"/g)].find((m) => lower.startsWith(dir, m.index - dir.length))?.[1] ?? '';
+      best = { id: p.id, place: [folder === p.path ? '' : path.win32.basename(tidy(folder)), run].filter(Boolean).join(', '), length: dir.length };
+      break;
+    }
+  }
+  if (best) return { id: best.id, place: best.place };
   // Studio and Blender often do not say which file is open. With one such project there is nothing to mix up.
   const kind = /^roblox/i.test(w.process) ? 'roblox' : /^blender/i.test(w.process) ? 'blender' : null;
-  if (!kind || /[a-z]:\\[^"]*\.(rbxlx?|blend)\b/.test(text)) return null;
+  if (!kind || /[a-z]:\\[^"]*\.(rbxlx?|blend)\b/.test(lower)) return null;
   const same = projects.filter((p) => p.kind === kind);
-  return same.length === 1 ? same[0]!.id : null;
+  return same.length === 1 ? { id: same[0]!.id, place: '' } : null;
 }
 
 /** Keeps one helper process running that reports the open windows every 2 seconds. */
@@ -117,10 +130,15 @@ interface Deps {
   failed: (message: string) => void;
 }
 
-/** Live preview and MP4 recording of one window for one project. */
+/** Live previews running now, in all projects. Many at once each get fewer frames, so the PC stays quick. */
+let running = 0;
+
+/** Live preview and MP4 recording of one window. */
 export class Capture {
-  private target: CaptureState['target'] = null;
-  private method: CaptureMethod | null = null;
+  readonly id: string;
+  private title: string;
+  private place: string;
+  private method: CaptureMethod;
   private viewers = new Set<WebSocket>();
   private preview: ChildProcess | null = null;
   private generation = 0;
@@ -133,37 +151,22 @@ export class Capture {
   private recorder: Recorder | null = null;
   private finishing = new Set<Promise<void>>();
   private deps: Deps;
-  constructor(deps: Deps) { this.deps = deps; }
+  constructor(w: { hwnd: string; title: string; place: string }, method: CaptureMethod, deps: Deps) { this.id = w.hwnd; this.title = w.title; this.place = w.place; this.method = method; this.deps = deps; }
 
   state(): CaptureState {
-    return { target: this.target, method: this.method, live: this.live, fps: this.fps, recording: this.recorder?.info ?? null, error: this.error };
+    return { id: this.id, title: this.title, place: this.place, method: this.method, live: this.live, fps: this.fps, recording: this.recorder?.info ?? null, error: this.error };
   }
   get recording() { return this.recorder?.info ?? null; }
-  get ready() { return this.deps.ffmpeg().available && !!this.target && !!this.method; }
-
-  /** Follows the project's own window as it opens and closes. Returns true for a new window. */
-  follow(mine: RawWindow[]): boolean {
-    const method = this.deps.ffmpeg().methods[0];
-    if (this.recorder || !method) return false;
-    const usable = mine.filter((w) => !w.minimized).sort((a, b) => b.width * b.height - a.width * a.height);
-    const next = usable.find((w) => w.hwnd === this.target?.hwnd) ?? usable[0];
-    if (next?.hwnd === this.target?.hwnd) {
-      if (next && this.target && next.title !== this.target.title) { this.target.title = next.title; this.deps.changed(); }
-      return false;
-    }
-    this.target = next ? { hwnd: next.hwnd, title: next.title, process: next.process } : null;
-    this.method = next ? method : null;
-    this.error = null;
-    this.stopPreview();
+  rename(title: string, place: string) {
+    if (title === this.title && place === this.place) return;
+    this.title = title; this.place = place;
     this.deps.changed();
-    return !!next;
   }
 
   /** Another way to capture the same window, for when the picture is black. */
   setMethod(method: CaptureMethod) {
     if (this.recorder) throw new CaptureError('Stop the recording before changing the method.');
     if (!this.deps.ffmpeg().methods.includes(method)) throw new CaptureError(`This ffmpeg build has no ${method}.`);
-    if (!this.target) throw new CaptureError('No window of this project is open.');
     this.method = method;
     this.error = null;
     this.stopPreview();
@@ -172,7 +175,6 @@ export class Capture {
 
   /** Sends every frame as one binary message. */
   addViewer(ws: WebSocket) {
-    if (!this.ready) { ws.close(); return; }
     this.viewers.add(ws);
     if (this.idle) { clearTimeout(this.idle); this.idle = null; }
     ws.on('error', () => ws.terminate());
@@ -184,19 +186,20 @@ export class Capture {
   }
 
   private async startPreview() {
-    if (!this.target || !this.method) return this.stopPreview();
-    const gen = ++this.generation;
+    const gen = ++this.generation, many = running >= 3;
     this.error = null;
     let input: string[];
-    try { input = await inputArgs(this.method, this.target.hwnd, PREVIEW_FPS); } catch (e) {
+    try { input = await inputArgs(this.method, this.id, many ? PREVIEW_FPS / 2 : PREVIEW_FPS); } catch (e) {
       if (gen === this.generation) { this.error = (e as Error).message; this.stopPreview(); this.deps.changed(); }
       return;
     }
     if (gen !== this.generation) return;
     const proc = spawn(this.deps.ffmpeg().bin, ['-hide_banner', '-loglevel', 'error', '-nostdin', ...input,
-      '-an', '-vf', "scale='trunc(min(1280,iw)/2)*2':-2", '-c:v', 'mjpeg', '-q:v', '5', '-pix_fmt', 'yuvj420p', '-f', 'image2pipe', '-flush_packets', '1', 'pipe:1'],
+      '-an', '-vf', `scale='trunc(min(${many ? 800 : 1280},iw)/2)*2':-2`, '-c:v', 'mjpeg', '-q:v', '5', '-pix_fmt', 'yuvj420p', '-f', 'image2pipe', '-flush_packets', '1', 'pipe:1'],
     { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     this.preview = proc;
+    running++;
+    proc.once('close', () => { running--; });
     const split = new JpegSplitter();
     let err = '';
     proc.stderr.on('data', (d: Buffer) => { err = (err + d.toString()).slice(-2000); });
@@ -238,7 +241,6 @@ export class Capture {
 
   async startRecording(opts: { run_id: string | null; title: string; auto: boolean }) {
     if (this.recorder) throw new CaptureError('A recording is already running.');
-    if (!this.target || !this.method || !this.deps.ffmpeg().available) throw new CaptureError('No window of this project is open.');
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
     const file = `${stamp}_${opts.run_id ?? 'manual'}.mp4`;
     let finish!: () => void;
@@ -250,7 +252,7 @@ export class Capture {
 
     const release = () => { if (this.recorder === rec) this.recorder = null; };
     let input: string[];
-    try { input = await inputArgs(this.method, this.target.hwnd, RECORD_FPS); } catch (e) {
+    try { input = await inputArgs(this.method, this.id, RECORD_FPS); } catch (e) {
       release(); finish(); this.deps.failed((e as Error).message); this.deps.changed();
       throw e;
     }

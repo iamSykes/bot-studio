@@ -44,11 +44,12 @@ function PinScreen() {
 }
 
 function ProjectLine({ p }: { p: ProjectState }) {
+  const chats = useStudio().studio!.chats;
   const need = needCount(p), working = p.bots.filter((b) => b.status === 'running' && !b.stale).length;
   const now = useNow();
   if (!p.available) return <span className="block text-[12px] text-bad">Folder not found</span>;
   if (need) return <span className="block text-[12px] text-need">{need} {need === 1 ? 'needs' : 'need'} you</span>;
-  return <span className="block text-[12px] text-faint">{working ? `${working} working` : isLive(p, now) ? 'Live now' : p.bots.length ? 'Nothing running' : 'No bots reporting'}</span>;
+  return <span className="block text-[12px] text-faint">{working ? `${working} working` : isLive(p, chats, now) ? 'Live now' : p.bots.length ? 'Nothing running' : 'No bots reporting'}</span>;
 }
 
 function App() {

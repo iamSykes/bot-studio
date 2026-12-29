@@ -12,7 +12,7 @@ Live view and recording need ffmpeg: `winget install Gyan.FFmpeg`
 
 Open **Settings**, then **Connect a folder**. Bot Studio adds a `.studio/` folder to the project, which keeps itself out of Git. Disconnecting never deletes anything.
 
-Claude Code sessions appear by themselves when **Settings > Claude Code** is on. It adds hooks to your Claude Code settings and keeps your other ones. A session shows up in a project once it works in that folder, changes a file there, or has read from it three times. Only Claude's own step names and file names are written down, never your messages or commands. A backup of the settings file is kept in `%APPDATA%\Bot Studio\data`.
+Claude Code sessions appear by themselves when **Settings > Claude Code** is on. It adds hooks to your Claude Code settings and keeps your other ones. A session shows up in a project once it works in that folder, changes a file there, or has read from it three times. Only Claude's own step names and file names are written down, never your messages or commands. Theater reads the newest thing Claude wrote straight from the chat and does not save it. A backup of the settings file is kept in `%APPDATA%\Bot Studio\data`.
 
 Other bots appear once they report. Give them this rule, for example in the project's `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`:
 
@@ -23,13 +23,15 @@ Other bots appear once they report. Give them this rule, for example in the proj
 | Key | View | Shows |
 |---|---|---|
 | 1 | Overview | Every bot as a track on a timeline, then pictures, activity and commits |
-| 2 | Theater | Every project that is live right now. Click one for its recordings and what testers found |
+| 2 | Theater | Every open game window and every Claude chat at once. Click one for its project's recordings and what testers found |
 | 3 | Review | Before and after pictures, playblasts and questions waiting for you |
 | 4 | Files | Two files, pictures or uncommitted changes side by side |
 
 **Split** keeps the live projects beside any view. Esc closes the log and Settings.
 
-Theater finds windows by itself. A game or Blender window belongs to a project when it was started from that project's folder. Roblox Studio and Blender do not always say which file is open, so then the window goes to your only project of that kind. A project without a window counts as live for 10 minutes after a file changes, and shows its newest picture. Other windows are never shown.
+Theater finds windows by itself and shows all of them. A game or Blender window belongs to a project when it was started from that project's folder or one of its git worktrees. With four or more live windows, each new one gets half the frames, so the PC stays quick. Roblox Studio and Blender do not always say which file is open, so then the window goes to your only project of that kind. A project without a window counts as live for 10 minutes after a file changes, and shows its newest picture. Other windows are never shown.
+
+Chats get a tile each, also when they work outside your connected projects: their title, step, latest actions and the newest thing Claude wrote. They stay for 10 minutes after they finish.
 
 If a live window is black, choose another method next to it. **Window** follows one window, even behind others. **Screen area** records that part of the screen, with anything on top of it. **Classic** works with old versions of ffmpeg.
 

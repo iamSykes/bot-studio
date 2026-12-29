@@ -38,13 +38,16 @@ export class ClaudeReports {
     return raw;
   }
 
+  /** Where the hook keeps a small file per chat. */
+  get sessions() { return path.join(this.dir, 'claude-sessions'); }
+
   get on() { try { return Object.values(this.read().hooks ?? {}).some((groups) => groups.some((g) => g.hooks?.some(isOurs))); } catch { return false; } }
 
   /** After an app update, sessions should run the script that came with it. */
   refresh() {
     if (!this.on) return;
     this.install();
-    const sessions = path.join(this.dir, 'claude-sessions');
+    const { sessions } = this;
     try { for (const f of fs.readdirSync(sessions)) if (Date.now() - fs.statSync(path.join(sessions, f)).mtimeMs > 2 * DAY) fs.rmSync(path.join(sessions, f), { force: true }); } catch { /* none yet */ }
   }
   private install() { fs.mkdirSync(this.dir, { recursive: true }); fs.copyFileSync(path.join(ROOT, 'bot', SCRIPT), path.join(this.dir, SCRIPT)); }
@@ -71,5 +74,6 @@ export class ClaudeReports {
     if (fs.existsSync(this.file)) { fs.mkdirSync(this.dir, { recursive: true }); fs.copyFileSync(this.file, path.join(this.dir, 'claude-settings-backup.json')); }
     // Some people link this file from another folder. Write to the real one, so the link survives.
     writeJsonAtomic(fs.existsSync(this.file) ? fs.realpathSync(this.file) : this.file, raw);
+    if (!on) fs.rmSync(this.sessions, { recursive: true, force: true });
   }
 }

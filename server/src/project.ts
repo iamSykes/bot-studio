@@ -36,7 +36,8 @@ const SCHEMAS = { heartbeats: Heartbeat, runs: Run, reviews: Review, approvals: 
 export class Project {
   readonly cfg: ProjectConfig;
   readonly studio: string;
-  readonly capture: Capture;
+  private windows = new Map<string, Capture>();
+  private captureDeps: ConstructorParameters<typeof Capture>[2];
   readonly logs = new Map<string, LogTail>();
   private hooks: Hooks;
   private watcher: FSWatcher | null = null;
@@ -70,14 +71,14 @@ export class Project {
     this.cfg = cfg;
     this.hooks = hooks;
     this.studio = path.join(cfg.path, '.studio');
-    this.capture = new Capture({
+    this.captureDeps = {
       dir: path.join(this.studio, 'recordings'),
       ffmpeg: hooks.ffmpeg,
       maxClipSeconds: () => hooks.config().maxClipSeconds,
       changed: () => this.touch(),
       saved: (c) => this.event('recording', `Saved clip ${c.file}`),
       failed: (m) => this.event('recording_failed', m),
-    });
+    };
   }
 
   private event(type: string, message: string, bot: string | null = null) {
@@ -134,17 +135,31 @@ export class Project {
     for (const t of this.retries.values()) clearTimeout(t);
     if (this.notify) clearTimeout(this.notify);
     this.tree?.close();
-    await this.capture.close();
+    await Promise.all([...this.windows.values()].map((c) => c.close()));
     await this.watcher?.close();
   }
 
-  /** Called every 2 seconds with the open windows that belong to this project. */
-  follow(mine: RawWindow[]) {
-    if (!this.ready || this.closed || !this.capture.follow(mine)) return;
+  /** Called every 2 seconds with the open windows that belong to this project. Each one gets its own live view. */
+  follow(mine: (RawWindow & { place: string })[]) {
+    const method = this.hooks.ffmpeg().methods[0];
+    if (!this.ready || this.closed || !method) return;
+    const open = mine.filter((w) => !w.minimized);
+    for (const c of this.windows.values()) if (!open.some((w) => w.hwnd === c.id) && !c.recording) { this.windows.delete(c.id); void c.close(); this.touch(); }
+    let fresh: Capture | null = null;
+    for (const w of open) {
+      const known = this.windows.get(w.hwnd);
+      if (known) { known.rename(w.title, w.place); continue; }
+      fresh = new Capture(w, method, this.captureDeps);
+      this.windows.set(w.hwnd, fresh);
+      this.touch();
+    }
+    if (!fresh || this.recording) return;
     // Bots often start a test first and the game after it, so catch up on a test that is already running.
     const run = [...this.runs.values()].find((r) => this.isTest(r) && r.status === 'running' && !this.overdue(r) && ![...this.clips.values()].some((c) => c.run_id === r.run_id));
-    if (run && this.hooks.config().autoRecord) this.capture.startRecording({ run_id: run.run_id, title: run.title, auto: true }).catch(() => {});
+    if (run && this.hooks.config().autoRecord) fresh.startRecording({ run_id: run.run_id, title: run.title, auto: true }).catch(() => {});
   }
+  private get recording() { return [...this.windows.values()].find((c) => c.recording); }
+  window(id: string) { return this.windows.get(id); }
 
   /** Turns file events into a short list of what changed. Reading a file also raises events, so its times decide. */
   private readActivity() {
@@ -275,11 +290,12 @@ export class Project {
   /** Record while any QA or exploit run is active; stop when the last one ends. */
   private isTest = (r: Run) => r.kind === 'qa' || r.kind === 'exploit';
   private syncRecording(started?: Run) {
-    if (started && this.isTest(started) && this.hooks.config().autoRecord && !this.capture.recording) {
-      if (this.capture.ready) this.capture.startRecording({ run_id: started.run_id, title: started.title, auto: true }).catch(() => {});
+    if (started && this.isTest(started) && this.hooks.config().autoRecord && !this.recording) {
+      const newest = [...this.windows.values()].at(-1); // most likely the one this test opened
+      if (newest) newest.startRecording({ run_id: started.run_id, title: started.title, auto: true }).catch(() => {});
       else this.event('recording_skipped', `No game window is open yet: ${started.title}`, started.bot_id);
-    } else if (this.capture.recording?.auto && ![...this.runs.values()].some((r) => this.isTest(r) && r.status === 'running')) {
-      void this.capture.stopRecording();
+    } else if (this.recording?.recording?.auto && ![...this.runs.values()].some((r) => this.isTest(r) && r.status === 'running')) {
+      void this.recording.stopRecording();
     }
   }
 
@@ -399,7 +415,7 @@ export class Project {
       screenshots: [...this.shots.values(), ...this.gallery].sort((a, b) => b.mtime - a.mtime).slice(0, 60),
       artifacts: this.artifacts,
       issues: [...this.issues].map(([file, message]) => ({ file, message })),
-      capture: this.capture.state(),
+      windows: [...this.windows.values()].map((c) => c.state()),
     };
   }
 }

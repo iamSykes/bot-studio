@@ -10,8 +10,10 @@ import { Approval, Control, Finding, Heartbeat, ID_PATTERN, Review, Run } from '
 import type { GitInfo, ProjectState, ServerMessage, SettingsInfo, StudioAlert } from '@studio/shared/state';
 import { newer } from '../../desktop/updater.ts';
 import { createStudio } from '../src/app.ts';
+import { Chats } from '../src/chats.ts';
 import { JpegSplitter, ownerOf } from '../src/capture.ts';
 import { ROOT } from '../src/config.ts';
+import { worktrees } from '../src/files.ts';
 import { remoteAllowed } from '../src/security.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-test-'));
@@ -253,9 +255,34 @@ test('Claude Code sessions report by themselves', async () => {
 
   // Several tools start at once: none of them may lose what another wrote.
   await Promise.all(['Read', 'Read', 'Read', 'Read'].map((tool_name) => new Promise<void>((done) => { const p = spawn(process.execPath, [path.join(home, 'claude-hook.mjs'), config], { stdio: ['pipe', 'ignore', 'ignore'] }); p.on('close', () => done()); p.stdin.end(JSON.stringify({ session_id: 'cccccccc-1', cwd: parent, hook_event_name: 'PreToolUse', tool_name, tool_input: { file_path: path.join(proj, 'brief.md') } })); })));
-  assert.equal((JSON.parse(fs.readFileSync(path.join(home, 'claude-sessions/cccccccc.json'), 'utf8')) as { score: { game: number } }).score.game, 4);
+  assert.equal((JSON.parse(fs.readFileSync(path.join(home, 'claude-sessions/cccccccc.json'), 'utf8')) as { score: { game: number } }).score.game, 3.71);
   send('dddddddd', 'PreToolUse', { tool_name: 'Edit', tool_input: { file_path: path.join(tmp, 'gamer/x.txt') } });
   assert.equal(hb('claude-dddddddd'), null, 'a folder with a similar name is not the project');
+
+  // A chat opened in one project but working on another belongs to the other one. Its git worktrees count too.
+  const other = path.join(tmp, 'other'), copy = path.join(tmp, 'game-copy'), two = path.join(tmp, 'two.json');
+  fs.mkdirSync(path.join(other, '.studio/heartbeats'), { recursive: true }); fs.mkdirSync(path.join(other, '.studio/logs'));
+  fs.mkdirSync(path.join(proj, '.git/worktrees/copy'), { recursive: true });
+  fs.writeFileSync(path.join(proj, '.git/worktrees/copy/gitdir'), `${copy}/.git\n`);
+  assert.deepEqual(worktrees(proj), [copy]);
+  fs.writeFileSync(two, JSON.stringify({ projects: [...baseCfg.projects, { id: 'other', name: 'Other', path: './other' }] }));
+  const transcript = path.join(tmp, 'projects/x/chat.jsonl');
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  const say = (text: string, more = {}) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] }, ...more }) + '\n';
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: 'custom-title', customTitle: 'Rift chat' })}\n${say('The **gate** works now.')}${say('from a helper', { isSidechain: true })}`);
+  const send2 = (sid: string, file: string, tool_name = 'Edit') => spawnSync(process.execPath, [path.join(home, 'claude-hook.mjs'), two], { input: JSON.stringify({ session_id: `${sid}-1`, transcript_path: transcript, cwd: other, hook_event_name: 'PreToolUse', tool_name, tool_input: file ? { file_path: file } : {} }) });
+  const chats = new Chats(path.join(home, 'claude-sessions')), chat = (sid: string) => { chats.update(); return chats.list.find((c) => c.id === sid); };
+  send2('eeeeeeee', '');
+  assert.equal(chat('eeeeeeee')?.project, 'other');
+  send2('eeeeeeee', path.join(copy, 'a.txt'));
+  assert.deepEqual([chat('eeeeeeee')?.project, chat('eeeeeeee')?.title, chat('eeeeeeee')?.said, chat('eeeeeeee')?.task], ['game', 'Rift chat', 'The gate works now.', 'Editing a.txt']);
+  fs.appendFileSync(transcript, say('Next: the boss.'));
+  assert.equal(chat('eeeeeeee')?.said, 'Next: the boss.');
+  for (let i = 0; i < 3; i++) send('ffffffff', 'PreToolUse', { tool_name: 'Read', tool_input: { file_path: path.join(proj, 'brief.md') } });
+  assert.equal(chat('ffffffff')?.project, 'game');
+  for (let i = 0; i < 45; i++) send('ffffffff', 'PreToolUse', { tool_name: 'Read', tool_input: { file_path: path.join(tmp, 'elsewhere.txt') } });
+  assert.equal(chat('ffffffff')?.project, null, 'a project fades from a chat that moved on');
+  assert.deepEqual([chat('dddddddd')?.project, chat('dddddddd')?.status], [null, 'running'], 'chats outside every project are listed too');
 
   put(`heartbeats/${id}.json`, { ...hb(id), status: 'idle', updated_at: now(-7 * 3600) });
   await until('old session loaded', () => state().bots.some((b) => b.bot_id === id && b.status === 'idle'));
@@ -297,7 +324,7 @@ test('git shows commits and changes', async () => {
 
 test('a game window is matched to its project, and never guessed between two', () => {
   const ps = [{ id: 'rift', kind: 'minecraft', path: 'C:\\My Code\\Rift' }, { id: 'rift2', kind: 'minecraft', path: 'C:\\My Code\\Rift-2' }, { id: 'rb', kind: 'roblox', path: 'C:\\Rb' }];
-  const at = (process: string, command: string, title = 'x') => ownerOf({ process, command, title }, ps);
+  const at = (process: string, command: string, title = 'x') => ownerOf({ process, command, title }, ps)?.id ?? null;
   assert.equal(at('java', '"java.exe" -Dcfg=C:\\My@@0020Code\\Rift\\.gradle\\x.cfg Main'), 'rift');
   assert.equal(at('java', 'java -cp "c:/my code/rift-2/build/classes"'), 'rift2');
   assert.equal(at('java', 'java -jar C:\\Other\\launcher.jar'), null);
@@ -305,6 +332,9 @@ test('a game window is matched to its project, and never guessed between two', (
   assert.equal(at('RobloxStudioBeta', 'RobloxStudioBeta.exe "D:\\Other\\a.rbxl"'), null);
   assert.equal(at('RobloxPlayerBeta', 'RobloxPlayerBeta.exe'), null, 'playing a game is not working on one');
   assert.equal(at('WindowsTerminal', 'wt.exe -d "C:\\Rb\\"'), null);
+  // A git worktree is another copy of the same project, and the run folder tells its windows apart.
+  const copy = ownerOf({ process: 'java', title: 'x', command: 'java -cp "C:\\libs\\a.jar" Main --gameDir "C:\\My Code\\rift-copy\\run-boss" --x' }, [{ ...ps[0]!, folders: ['C:/My Code/rift-copy'] }, ps[1]!]);
+  assert.deepEqual(copy, { id: 'rift', place: 'rift-copy, run-boss' });
 });
 
 test('changed project files count as activity, build output does not', async () => {
@@ -330,24 +360,26 @@ test('JPEG frames are rebuilt from any chunk boundary', () => {
 });
 
 const hasPlayer = process.platform === 'win32' && spawnSync('ffplay', ['-version']).status === 0;
-test('a real window is streamed, and a test run records a clip by itself', { skip: !hasPlayer && 'needs Windows with ffplay' }, async () => {
+test('every window is streamed, and a test run records a clip by itself', { skip: !hasPlayer && 'needs Windows with ffplay' }, async () => {
   // A window counts only when its program was started from the project, so this one pretends to be Blender with a file from there.
   const title = `StudioTest${process.pid} ${path.join(proj, 'scene')}`, exe = path.join(tmp, 'blender-test.exe');
   const real = fs.realpathSync(spawnSync('where', ['ffplay'], { encoding: 'utf8' }).stdout.split(/\r?\n/)[0]!);
   try { fs.linkSync(real, exe); } catch { fs.copyFileSync(real, exe); }
-  const player = spawn(exe, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30', '-window_title', title, '-t', '60', '-autoexit'], { stdio: 'ignore' });
+  const play = (name: string) => spawn(exe, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30', '-window_title', name, '-t', '60', '-autoexit'], { stdio: 'ignore' });
+  const player = play(title), second = play(`${title}2`);
   try {
-    await until('the project\'s window is found', () => state().capture.target?.title === title, 15000);
-    assert.equal((await post('/api/projects/game/capture', { hwnd: '1' })).status, 400, 'no window can be chosen');
-    const live = new WebSocket(`${base.replace('http', 'ws')}/live/game`);
-    let frames = 0;
-    live.on('message', (d: Buffer) => { if (d[0] === 0xff && d[1] === 0xd8) frames++; });
-    await until('10 frames', () => frames >= 10);
-    live.close();
-    assert.ok(frames >= 10);
+    const windows = await until('both windows are found', () => state().windows.length === 2 && state().windows, 15000);
+    assert.equal((await post('/api/projects/game/capture', { window: '1', method: 'gdigrab' })).status, 404, 'other windows cannot be chosen');
+    await Promise.all(windows.map(async (w) => {
+      const live = new WebSocket(`${base.replace('http', 'ws')}/live/game/${w.id}`);
+      let frames = 0;
+      live.on('message', (d: Buffer) => { if (d[0] === 0xff && d[1] === 0xd8) frames++; });
+      await until(`10 frames of ${w.title}`, () => frames >= 10);
+      live.close();
+    }));
     const run = { protocol: 1, run_id: 'auto', bot_id: 'qa', kind: 'qa', title: 'Auto', status: 'running', started_at: now() };
     put('runs/auto.json', run);
-    await until('recording', () => state().capture.recording?.auto);
+    await until('recording', () => state().windows.filter((w) => w.recording?.auto).length === 1);
     await new Promise((r) => setTimeout(r, 3000));
     put('runs/auto.json', { ...run, status: 'passed', ended_at: now() });
     const clip = await until('clip saved', () => state().clips.find((c) => c.run_id === 'auto' && c.has_times), 15000);
@@ -356,6 +388,8 @@ test('a real window is streamed, and a test run records a clip by itself', { ski
     const part = await fetch(`${base}/api/projects/game/media?path=${encodeURIComponent(clip.path)}`, { headers: { Range: 'bytes=0-99' } });
     assert.equal(part.status, 206);
     player.kill();
-    await until('closed window let go', () => state().capture.target === null, 12000);
-  } finally { player.kill(); }
+    await until('one window left', () => state().windows.length === 1, 12000);
+    second.kill();
+    await until('closed windows let go', () => state().windows.length === 0, 12000);
+  } finally { player.kill(); second.kill(); }
 });

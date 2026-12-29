@@ -1,20 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ProjectState } from '@studio/shared/state';
+import type { CaptureState, ProjectState } from '@studio/shared/state';
 
-/** Draws the live window of a project, and reconnects by itself. Stops while nobody can see the page. */
-export function LiveView({ project }: { project: ProjectState }) {
+/** Draws one live window of a project, and reconnects by itself. Stops while nobody can see the page. */
+export function LiveView({ project, win }: { project: ProjectState; win: CaptureState }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [drawn, setDrawn] = useState(false);
-  const { target, method, error, live } = project.capture;
-  const key = target ? `${target.hwnd} ${method}` : '';
+  const { id, method, error, live } = win;
   useEffect(() => {
-    if (!key) return;
     let ws: WebSocket | null = null, timer: ReturnType<typeof setTimeout> | undefined, busy = false, gone = false;
     setDrawn(false);
     const open = () => {
       clearTimeout(timer);
       if (gone || document.hidden || ws) return;
-      const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live/${encodeURIComponent(project.id)}`);
+      const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live/${encodeURIComponent(project.id)}/${id}`);
       ws = s;
       s.binaryType = 'blob';
       s.onmessage = (e) => {
@@ -36,7 +34,7 @@ export function LiveView({ project }: { project: ProjectState }) {
     document.addEventListener('visibilitychange', seen);
     open();
     return () => { gone = true; clearTimeout(timer); ws?.close(); document.removeEventListener('visibilitychange', seen); };
-  }, [key, project.id]);
+  }, [id, method, project.id]);
   return (
     <>
       <canvas ref={canvas} role="img" aria-label={`Live view of ${project.name}`} className={`absolute inset-0 size-full object-contain ${drawn ? '' : 'invisible'}`} />

@@ -24,23 +24,31 @@ function mentions(text, dir) {
   return false;
 }
 
+/** The project folder and its git worktrees, which bots use as second copies of the same project. The server has the same list. */
+function folders(full) {
+  const list = [full], dir = path.join(full, '.git', 'worktrees');
+  try { for (const n of fs.readdirSync(dir)) try { list.push(path.dirname(fs.readFileSync(path.join(dir, n, 'gitdir'), 'utf8').trim())); } catch { /* removed */ } } catch { /* no worktrees */ }
+  return list.map((d) => flat(d).replace(/\/$/, ''));
+}
+
 /** Projects this event touches. A change counts at once; reading only counts after three times, so a quick look does not. */
 function touched(e, input, projects) {
   const cwd = flat(e.cwd ?? ''), hits = [];
-  const inside = (file) => projects.filter((p) => within(file, p.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
-  const home = inside(cwd);
-  if (home) hits.push([home, 3]);
+  const places = projects.flatMap((p) => p.dirs.map((dir) => ({ p, dir }))).sort((a, b) => b.dir.length - a.dir.length);
+  const inside = (file) => places.filter((x) => within(file, x.dir))[0]?.p;
   const file = input.file_path ?? input.notebook_path;
   const mine = typeof file === 'string' && inside(flat(path.isAbsolute(file) ? file : `${e.cwd}/${file}`));
   if (mine) hits.push([mine, /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(e.tool_name) ? 4 : 1]);
   if (typeof input.command === 'string') {
     const text = flat(input.command.replace(/\\ /g, ' ')); // Bash may write a space as "\\ "
     for (const p of projects) {
-      const rel = p.dir.startsWith(`${cwd}/`) ? p.dir.slice(cwd.length + 1) : '';
-      if (mentions(text, p.dir) || (rel && mentions(text, rel))) hits.push([p, text.includes('studio.mjs') ? 4 : 1]);
+      const named = p.dirs.some((dir) => mentions(text, dir) || (dir.startsWith(`${cwd}/`) && mentions(text, dir.slice(cwd.length + 1))));
+      if (named) hits.push([p, text.includes('studio.mjs') ? 4 : 1]);
     }
   }
-  return hits;
+  // The folder a chat was opened in says less than what it works on, so it only counts while nothing else does.
+  const home = hits.length ? null : inside(cwd);
+  return home ? [[home, 0]] : hits;
 }
 
 /** Claude's own words for a step, or a file name. Never the command itself, which can hold private details. */
@@ -69,12 +77,11 @@ function main(e) {
   const configFile = path.resolve(process.argv[2]);
   const config = read(configFile);
   if (sid.length < 8 || !config) return;
-  const projects = (config.projects ?? []).map((p) => { const full = path.resolve(path.dirname(configFile), p.path); return { id: p.id, full, dir: flat(full).replace(/\/$/, '') }; });
+  const projects = (config.projects ?? []).map((p) => { const full = path.resolve(path.dirname(configFile), p.path); return { id: p.id, full, dirs: folders(full) }; });
   const event = e.hook_event_name, tool = String(e.tool_name ?? ''), input = e.tool_input && typeof e.tool_input === 'object' ? e.tool_input : {};
   const file = path.join(HOME, `${sid}.json`);
   const planning = event === 'PreToolUse' && !e.agent_id && (/__update_plan$/.test(tool) || tool === 'TodoWrite');
   const hits = touched(e, input, projects);
-  if (!hits.length && !planning && !fs.existsSync(file)) return; // nothing to do with any project
 
   // Claude starts several tools at once, so several of these run at once. They take turns.
   fs.mkdirSync(HOME, { recursive: true });
@@ -97,6 +104,11 @@ function main(e) {
     const auto = `claude-${sid}`;
     const studio = () => { const p = projects.find((x) => x.id === s.project); const dir = p && path.join(p.full, '.studio'); return dir && fs.existsSync(path.join(dir, 'heartbeats')) ? dir : null; };
     const beatFile = (bot) => path.join(studio(), 'heartbeats', `${bot}.json`);
+    /** What the chat itself is doing, for Theater. Kept for every chat, in a connected project or not. */
+    const note = (status, task) => {
+      if (task && task !== s.recent?.at(-1)?.text && status !== 'idle') s.recent = [...(s.recent ?? []), { at: iso(), text: task }].slice(-12);
+      s.status = status; s.updated = iso();
+    };
     const beat = (bot, status, task) => {
       if (!studio()) return;
       const old = read(beatFile(bot));
@@ -123,23 +135,28 @@ function main(e) {
       s.waiting = null; s.quiet = false; s.prompted = at;
     }
 
+    s.cwd = e.cwd; s.transcript = e.transcript_path;
+    // Recent work counts most, so a project fades from a chat that has moved on to something else.
+    if (event === 'PreToolUse' && (input.file_path || input.notebook_path || input.command)) for (const k of Object.keys(s.score)) s.score[k] = Math.round(s.score[k] * 95) / 100;
+    if (s.project && s.score[s.project] < 0.3 && s.score[s.project] > 0 && !hits.length) { settle('idle'); s.project = undefined; s.bots = []; }
     for (const [p, weight] of hits) {
       s.score[p.id] = (s.score[p.id] ?? 0) + weight;
-      if (s.project === p.id || (s.project ? weight < 4 : s.score[p.id] < 3)) continue;
+      if (s.project === p.id) continue;
+      // The folder it was opened in is a first guess. After that, the project with clearly more recent work wins.
+      if (weight ? s.score[p.id] < 2.7 || s.score[p.id] <= (s.score[s.project] ?? 0) * 1.5 : s.project) continue;
       if (s.project) settle('idle');
       s.project = p.id; s.bots = [];
     }
-    if (!s.project) return;
-
     if (event === 'Stop' || event === 'Interrupt' || event === 'SessionEnd' || event === 'StopFailure') {
       if (s.prompted > at) return; // the next message is already being worked on
       s.waiting = null;
       if (event === 'Stop' && (e.background_tasks ?? []).some((t) => /subagent|workflow|teammate/i.test(t?.type))) return;
       s.quiet = true; s.quietAt = at;
       const limit = e.error === 'rate_limit' || e.error === 'billing_error';
-      if (event !== 'StopFailure') settle('idle');
-      else settle(limit ? 'rate_limited' : 'error', limit ? 'Stopped at a usage limit' : `Stopped: ${clip(String(e.error ?? 'unknown').replaceAll('_', ' '))}`);
-      return;
+      if (event !== 'StopFailure') { note('idle'); return settle('idle'); }
+      s.task = limit ? 'Stopped at a usage limit' : `Stopped: ${clip(String(e.error ?? 'unknown').replaceAll('_', ' '))}`;
+      note(limit ? 'rate_limited' : 'error', s.task);
+      return settle(s.status, s.task);
     }
     if (s.quietAt > at || (s.quiet && e.agent_id)) return; // arrived late
     s.quiet = false;
@@ -152,7 +169,9 @@ function main(e) {
     const text = describe(tool, input), key = `${tool}|${text}`;
     if (event === 'PermissionRequest' || (event === 'PreToolUse' && (tool === 'AskUserQuestion' || tool === 'ExitPlanMode'))) {
       s.waiting = { key, agent: e.agent_id ?? '', at };
-      return beat(auto, 'waiting_approval', text || 'Claude needs your permission');
+      s.task = text || 'Claude needs your permission';
+      note('waiting_approval', s.task);
+      return beat(auto, 'waiting_approval', s.task);
     }
     if (s.waiting) {
       // Other tools of the same batch may still finish while the question is open.
@@ -161,8 +180,11 @@ function main(e) {
       s.waiting = null;
       if (s.bots.length && studio()) fs.rmSync(beatFile(auto), { force: true });
     }
+    const starting = event === 'UserPromptSubmit' ? 'Starting on your message' : '';
+    note('running', starting || (event === 'PreToolUse' ? text : ''));
+    s.task = starting || s.step || (event === 'PreToolUse' ? text : '') || s.task || 'Working';
     if (s.bots.length) { const b = s.bots.at(-1); if (studio() && read(beatFile(b))?.status === 'running') beat(b, 'running'); return; }
-    beat(auto, 'running', event === 'UserPromptSubmit' ? 'Starting on your message' : s.step || (event === 'PreToolUse' || !fs.existsSync(studio() ? beatFile(auto) : '') ? text : ''));
+    beat(auto, 'running', s.task);
   }
 }
 

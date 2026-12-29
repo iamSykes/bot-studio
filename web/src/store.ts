@@ -28,7 +28,8 @@ function again() {
 function receive(m: ServerMessage) {
   if (m.type === 'snapshot') set({ link: 'open', studio: m.state, logs: m.logs });
   else if (!current.studio) return;
-  else if (m.type === 'studio') set({ studio: { ...m.state, projects: current.studio.projects } });
+  else if (m.type === 'studio') set({ studio: { ...m.state, projects: current.studio.projects, chats: current.studio.chats } });
+  else if (m.type === 'chats') set({ studio: { ...current.studio, chats: m.chats } });
   else if (m.type === 'project') set({ studio: { ...current.studio, projects: current.studio.projects.map((p) => (p.id === m.project.id ? m.project : p)) } });
   else {
     const proj = current.logs[m.project] ?? {};

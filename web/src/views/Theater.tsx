@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, Circle, Square } from 'lucide-react';
 import type { Severity } from '@studio/shared/protocol';
-import type { CaptureMethod, ClipState, FindingState } from '@studio/shared/state';
+import type { CaptureMethod, CaptureState, ClipState, FindingState } from '@studio/shared/state';
 import { botName, clipFor, clockTime, dateTime, duration } from '../lib';
 import { api, mediaUrl, projectUrl, useNow, useShell, useStudio } from '../store';
 import { LiveView } from '../LiveView';
@@ -10,11 +10,30 @@ import { Button, Code, listKeys, PaneTitle, runWord, Select, SEVERITY, severityI
 const METHOD: Record<CaptureMethod, string> = { gfxcapture: 'Window', ddagrab: 'Screen area', gdigrab: 'Classic' };
 type Playing = { clip: ClipState; at: number; key: number } | null;
 
+/** One open window with its own controls. */
+function Window({ win }: { win: CaptureState }) {
+  const { project, run } = useShell();
+  const { ffmpeg } = useStudio().studio!;
+  const now = useNow(), rec = win.recording;
+  const record = (action: 'start' | 'stop') => void run(api(projectUrl(project, 'record'), { window: win.id, action }), action === 'stop' ? 'Clip saved' : undefined);
+  return (
+    <div className="flex min-h-0 min-w-0 flex-col bg-page max-lg:aspect-video">
+      <div className="relative min-h-0 flex-1 bg-well"><LiveView project={project} win={win} /></div>
+      <div className="flex min-h-11 shrink-0 items-center gap-1 pr-2 pl-4 text-[13px]">
+        <p className="min-w-0 flex-1 truncate text-soft" title={win.title}>{win.place || win.title}{win.live && <span className="num text-faint">, {win.fps} fps</span>}</p>
+        <Select aria-label={`Capture method for ${win.place || win.title}`} title="Black picture? Try another method" disabled={!!rec} value={win.method} onChange={(e) => void run(api(projectUrl(project, 'capture'), { window: win.id, method: e.target.value }))}>{ffmpeg.methods.map((m) => <option key={m} value={m}>{METHOD[m]}</option>)}</Select>
+        {rec ? <Button variant="danger" onClick={() => record('stop')}><Square className="fill-current" />Stop <time>{duration(now - Date.parse(rec.started_at))}</time></Button> : <Button onClick={() => record('start')}><Circle className="fill-bad text-bad" />Record</Button>}
+      </div>
+    </div>
+  );
+}
+
 function Stage() {
   const { project, run } = useShell();
   const { ffmpeg } = useStudio().studio!;
-  const cap = project.capture, shot = project.screenshots[0];
-  if (!ffmpeg.available || !cap.target) return (
+  const shot = project.screenshots[0], n = project.windows.length;
+  if (ffmpeg.available && n) return <div className={`grid auto-rows-[minmax(0,1fr)] gap-px bg-[#2a2a2c] lg:absolute lg:inset-0 ${n > 4 ? 'lg:grid-cols-3' : n > 1 ? 'lg:grid-cols-2' : ''}`}>{project.windows.map((w) => <Window key={w.id} win={w} />)}</div>;
+  return (
     <>
       {shot && <img src={mediaUrl(project, shot.path, shot.mtime)} alt="Newest picture from this project" className="absolute inset-0 size-full object-contain" />}
       <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-center gap-x-4 gap-y-2 bg-well/90 px-4 py-3">
@@ -23,7 +42,6 @@ function Stage() {
       </div>
     </>
   );
-  return <LiveView project={project} />;
 }
 
 function Clip({ playing, onSeek }: { playing: NonNullable<Playing>; onSeek: (at: number) => void }) {
@@ -43,23 +61,6 @@ function Clip({ playing, onSeek }: { playing: NonNullable<Playing>; onSeek: (at:
         {failed && <p className="absolute inset-0 grid place-content-center bg-well text-soft">This clip cannot be played. The file may be damaged or gone.</p>}
       </div>
       {marks.length > 0 && <div className="relative mx-4 h-8 shrink-0"><span className="absolute inset-x-0 top-1/2 h-px bg-fg/20" />{length > 0 && marks.map((m) => <button key={m.f.run_id + m.f.id} type="button" title={`${duration(m.at * 1000)} ${m.f.title}`} aria-label={`Go to ${m.f.title}`} onClick={() => onSeek(m.at)} style={{ left: `${Math.min(100, (m.at / length) * 100)}%` }} className="group absolute inset-y-0 w-4 -translate-x-1/2"><span className={`mx-auto block h-5 w-1 rounded-sm transition-transform duration-150 group-hover:scale-y-125 ${m.f.severity === 'critical' ? 'bg-bad' : m.f.severity === 'warning' ? 'bg-fg' : 'bg-faint'}`} /></button>)}</div>}
-    </div>
-  );
-}
-
-function Source() {
-  const { project, run, go } = useShell();
-  const { ffmpeg } = useStudio().studio!;
-  const now = useNow();
-  const cap = project.capture;
-  if (!ffmpeg.available) return null;
-  return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 px-2 max-lg:py-1">
-      <Button variant="quiet" onClick={() => go('theater')}><ChevronLeft />All live</Button>
-      <span className="flex-1" />
-      {cap.target && <Select aria-label="Capture method" title="Black picture? Try another method" disabled={!!cap.recording} value={cap.method ?? ''} onChange={(e) => void run(api(projectUrl(project, 'capture'), { method: e.target.value }))}>{ffmpeg.methods.map((m) => <option key={m} value={m}>{METHOD[m]}</option>)}</Select>}
-      {cap.recording ? <Button variant="danger" onClick={() => void run(api(projectUrl(project, 'record'), { action: 'stop' }), 'Clip saved')}><Square className="fill-current" />Stop <time>{duration(now - Date.parse(cap.recording.started_at))}</time></Button>
-        : <Button disabled={!cap.target} onClick={() => void run(api(projectUrl(project, 'record'), { action: 'start' }))}><Circle className="fill-bad text-bad" />Record</Button>}
     </div>
   );
 }
@@ -109,10 +110,9 @@ function Runs({ playing, onPlay }: { playing: Playing; onPlay: (c: ClipState) =>
 }
 
 export function Theater({ compact = false }: { compact?: boolean }) {
-  const { project, openLog, target } = useShell();
+  const { project, openLog, target, go } = useShell();
   const [playing, setPlaying] = useState<Playing>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const cap = project.capture;
   const play = (clip: ClipState, at = 2) => setPlaying({ clip, at, key: Date.now() });
   const pick = (f: FindingState) => {
     setSelected(`${f.run_id}/${f.id}`);
@@ -129,12 +129,9 @@ export function Theater({ compact = false }: { compact?: boolean }) {
   return (
     <div className={`min-h-0 lg:h-full ${compact ? 'flex flex-col' : 'grid lg:grid-cols-[minmax(0,1fr)_336px]'}`}>
       <div className={`flex min-h-0 min-w-0 flex-col ${compact ? 'shrink-0' : ''}`}>
-        <Source />
-        <div className={`relative w-full bg-well max-lg:aspect-video ${compact ? 'aspect-video' : 'min-h-0 lg:flex-1'}`}>{playing ? <Clip playing={playing} onSeek={(at) => play(playing.clip, at)} /> : <Stage />}</div>
-        <footer className="flex min-h-11 shrink-0 items-center gap-4 pr-2 pl-4 text-[13px]">
-          {playing ? <><p className="min-w-0 flex-1 truncate">{playing.clip.title}{playing.clip.has_times && <span className="text-faint">, {dateTime(playing.clip.started_at)}</span>}</p><Button onClick={() => setPlaying(null)}>Back to live</Button></>
-            : <><p className="min-w-0 flex-1 truncate text-soft">{cap.target?.title ?? 'No window open'}</p>{cap.recording && <span className="flex items-center gap-2 pr-2 text-bad"><span className="lamp size-2 rounded-full bg-bad" />{cap.recording.auto ? 'Recording this test' : 'Recording'}</span>}{cap.live && <span className="num pr-2 text-faint">{cap.fps} fps</span>}</>}
-        </footer>
+        <div className="flex min-h-11 shrink-0 items-center gap-2 px-2"><Button variant="quiet" onClick={() => go('theater')}><ChevronLeft />Show all</Button><p className="min-w-0 truncate text-soft">{project.name}</p></div>
+        <div className={`relative w-full bg-well ${project.windows.length > 1 && !playing ? '' : 'max-lg:aspect-video'} ${compact ? 'aspect-video' : 'min-h-0 lg:flex-1'}`}>{playing ? <Clip playing={playing} onSeek={(at) => play(playing.clip, at)} /> : <Stage />}</div>
+        {playing && <footer className="flex min-h-11 shrink-0 items-center gap-4 pr-2 pl-4 text-[13px]"><p className="min-w-0 flex-1 truncate">{playing.clip.title}{playing.clip.has_times && <span className="text-faint">, {dateTime(playing.clip.started_at)}</span>}</p><Button onClick={() => setPlaying(null)}>Back to live</Button></footer>}
         {!compact && <Runs playing={playing} onPlay={(c) => play(c)} />}
       </div>
       <div className={`flex min-h-0 min-w-0 flex-col ${compact ? 'flex-1 border-t' : 'max-lg:border-t lg:border-l'}`}><Feed selected={selected} onPick={pick} /></div>

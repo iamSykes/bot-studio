@@ -10,10 +10,11 @@ import { z } from 'zod';
 import { DECISIONS } from '@studio/shared/protocol';
 import type { GitInfo, SettingsInfo, StudioAlert, ServerMessage, StudioState } from '@studio/shared/state';
 import { CaptureError, detectFfmpeg, ownerOf, WindowWatch } from './capture.ts';
+import { Chats } from './chats.ts';
 import { ClaudeReports } from './claude.ts';
 import { configPath, describeError, detectKind, editConfig, loadConfig, ROOT, type Config } from './config.ts';
 import { Store } from './db.ts';
-import { readText, resolveInside } from './files.ts';
+import { readText, resolveInside, worktrees } from './files.ts';
 import { logExcerpt } from './logs.ts';
 import { DecisionError, IMAGE, Project, VIDEO } from './project.ts';
 import { PinLock, remoteAllowed, sameSite } from './security.ts';
@@ -33,6 +34,8 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   const dataDir = opts.dataDir ?? process.env.STUDIO_DATA_DIR ?? path.join(ROOT, 'data');
   const store = new Store(path.join(dataDir, 'studio.db'));
   const claude = new ClaudeReports({ dataDir, config: file, settings: opts.claudeSettings });
+  const chats = new Chats(claude.sessions);
+  chats.update();
   try { claude.refresh(); } catch (e) { console.error(`Claude Code reports: ${describeError(e)}`); }
   let ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
   const lock = new PinLock(() => cfg.pin);
@@ -40,7 +43,7 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const video = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 
-  const globals = (): Omit<StudioState, 'projects'> => ({
+  const globals = (): Omit<StudioState, 'projects' | 'chats'> => ({
     ffmpeg: { available: ffmpeg.available, version: ffmpeg.version, methods: ffmpeg.methods },
     auto_record: cfg.autoRecord,
     config_error: configError,
@@ -48,7 +51,7 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   });
   const snapshot = (): ServerMessage => ({
     type: 'snapshot',
-    state: { ...globals(), projects: [...projects.values()].map((p) => p.state()) },
+    state: { ...globals(), chats: chats.list, projects: [...projects.values()].map((p) => p.state()) },
     logs: Object.fromEntries([...projects.values()].map((p) => [p.cfg.id, Object.fromEntries([...p.logs].map(([b, l]) => [b, l.lines.slice(-400)]))])),
   });
   const broadcast = (m: ServerMessage) => {
@@ -98,10 +101,11 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
       broadcast(snapshot());
   }));
   const windows = new WindowWatch((list) => {
-    const owners = new Map(list.map((w) => [w.hwnd, ownerOf(w, cfg.projects)]));
-    for (const p of projects.values()) p.follow(list.filter((w) => owners.get(w.hwnd) === p.cfg.id));
+    const places = cfg.projects.map((p) => ({ ...p, folders: worktrees(p.path).filter((d) => !cfg.projects.some((o) => o.path.toLowerCase() === d.toLowerCase())) }));
+    const owned = list.flatMap((w) => { const o = ownerOf(w, places); return o ? [{ ...w, project: o.id, place: o.place }] : []; });
+    for (const p of projects.values()) p.follow(owned.filter((w) => w.project === p.cfg.id));
   });
-  const ticker = setInterval(() => { for (const p of projects.values()) p.tick(); }, 1000);
+  const ticker = setInterval(() => { for (const p of projects.values()) p.tick(); if (chats.update()) broadcast({ type: 'chats', chats: chats.list }); }, 1000);
 
   const app = express();
   app.disable('x-powered-by');
@@ -129,6 +133,8 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     if (!p) throw new HttpError(404, 'No such project.');
     return p;
   };
+  const windowId = z.string().regex(/^\d{1,20}$/);
+  const win = (p: Project, id: string) => { const c = p.window(id); if (!c) throw new HttpError(404, 'That window is no longer open.'); return c; };
   const queryPath = (req: Request) => z.string().min(1).max(500).parse(req.query.path);
 
   app.get('/api/state', (_req, res) => { res.json(snapshot()); });
@@ -138,13 +144,13 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     res.json({ available: ffmpeg.available });
   });
   app.post('/api/projects/:id/capture', (req, res) => {
-    const { method } = z.object({ method: z.enum(['gfxcapture', 'ddagrab', 'gdigrab']) }).parse(req.body);
-    project(req).capture.setMethod(method);
+    const { window: id, method } = z.object({ window: windowId, method: z.enum(['gfxcapture', 'ddagrab', 'gdigrab']) }).parse(req.body);
+    win(project(req), id).setMethod(method);
     res.json({ ok: true });
   });
   app.post('/api/projects/:id/record', async (req, res) => {
-    const { action } = z.object({ action: z.enum(['start', 'stop']) }).parse(req.body);
-    const c = project(req).capture;
+    const { window: id, action } = z.object({ window: windowId, action: z.enum(['start', 'stop']) }).parse(req.body);
+    const c = win(project(req), id);
     if (action === 'start') await c.startRecording({ run_id: null, title: 'Manual recording', auto: false });
     else await c.stopRecording();
     res.json({ ok: true });
@@ -261,9 +267,9 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   server.on('upgrade', (req, socket, head) => {
     const at = new URL(req.url ?? '/', 'http://x').pathname;
     // Video has its own sockets: a browser opens only 6 ordinary connections, which a few streams would use up.
-    const live = projects.get(/^\/live\/([\w.-]+)$/.exec(at)?.[1] ?? '');
+    const want = /^\/live\/([\w.-]+)\/(\d+)$/.exec(at), live = want && projects.get(want[1]!)?.window(want[2]!);
     if ((at !== '/ws' && !live) || !sameSite(req) || !lock.unlocked(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
-    if (live) { video.handleUpgrade(req, socket, head, (ws) => { ws.on('error', () => ws.terminate()); live.capture.addViewer(ws); }); return; }
+    if (live) { video.handleUpgrade(req, socket, head, (ws) => { ws.on('error', () => ws.terminate()); live.addViewer(ws); }); return; }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
   const alive = new WeakSet<WebSocket>();

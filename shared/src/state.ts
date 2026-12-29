@@ -19,9 +19,13 @@ export interface FileEntry { path: string; mtime: number; size: number }
 export interface Issue { file: string; message: string }
 
 export type CaptureMethod = 'gfxcapture' | 'ddagrab' | 'gdigrab';
+/** One open window of a project. */
 export interface CaptureState {
-  target: { hwnd: string; title: string; process: string } | null;
-  method: CaptureMethod | null;
+  id: string;
+  title: string;
+  /** The folder inside the project that the game runs from, to tell several windows apart. */
+  place: string;
+  method: CaptureMethod;
   live: boolean;
   fps: number;
   recording: { file: string; run_id: string | null; started_at: string; auto: boolean } | null;
@@ -44,10 +48,23 @@ export interface ProjectState {
   screenshots: FileEntry[];
   artifacts: FileEntry[];
   issues: Issue[];
-  capture: CaptureState;
+  windows: CaptureState[];
+}
+
+/** A Claude Code chat, in a connected project or not. */
+export interface ChatState {
+  id: string; title: string; project: string | null;
+  status: Heartbeat['status'];
+  task: string;
+  steps: { text: string; status: string }[];
+  recent: { at: string; text: string }[];
+  /** The newest thing Claude wrote. */
+  said: string;
+  began: string; updated_at: string;
 }
 
 export interface StudioState {
+  chats: ChatState[];
   projects: ProjectState[];
   ffmpeg: { available: boolean; version: string | null; methods: CaptureMethod[] };
   auto_record: boolean;
@@ -57,7 +74,8 @@ export interface StudioState {
 
 export type ServerMessage =
   | { type: 'snapshot'; state: StudioState; logs: Record<string, Record<string, LogLine[]>> }
-  | { type: 'studio'; state: Omit<StudioState, 'projects'> }
+  | { type: 'studio'; state: Omit<StudioState, 'projects' | 'chats'> }
+  | { type: 'chats'; chats: ChatState[] }
   | { type: 'project'; project: ProjectState }
   | { type: 'log'; project: string; bot: string; lines: LogLine[]; reset: boolean };
 
