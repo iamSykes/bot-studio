@@ -3,7 +3,7 @@ import path from 'node:path';
 import { watch, type FSWatcher } from 'chokidar';
 import { Approval, Clip, Control, Finding, Heartbeat, Review, Run, type Decision } from '@studio/shared/protocol';
 import type { LaneStep, StudioAlert, ClipState, FileEntry, LogLine, ProjectState, ReviewState } from '@studio/shared/state';
-import { Capture, type FfmpegInfo } from './capture.ts';
+import { Capture, type FfmpegInfo, type RawWindow } from './capture.ts';
 import { describeError, ROOT, type Config, type ProjectConfig } from './config.ts';
 import type { Store } from './db.ts';
 import { readText, resolveInside, toPosix, writeJsonAtomic } from './files.ts';
@@ -11,6 +11,8 @@ import { LogTail } from './logs.ts';
 
 const DIRS = ['heartbeats', 'logs', 'runs', 'findings', 'reviews', 'approvals', 'control', 'screenshots', 'playblasts', 'recordings', 'diffs'];
 const LANE_MS = 6 * 3600_000;
+/** Folders that change without anyone working on the project. */
+const NOISE = /(^|\/)(\.[^/]*|node_modules|build|out|bin|target|run|logs|dist|__pycache__)(\/|$)|\.(tmp|lock|log|blend\d+|pyc)$|~$/i;
 export const IMAGE = /\.(png|jpe?g|webp|gif|svg)$/i;
 export const VIDEO = /\.(mp4|webm)$/i;
 
@@ -60,6 +62,9 @@ export class Project {
   private gallery: FileEntry[] = [];
   private ticks = 0;
   private hasRule = false;
+  private tree: fs.FSWatcher | null = null;
+  private touched = new Set<string>();
+  private activity: { path: string; at: number }[] = [];
 
   constructor(cfg: ProjectConfig, hooks: Hooks) {
     this.cfg = cfg;
@@ -114,6 +119,9 @@ export class Project {
     w.on('error', (e) => { this.issues.set('.studio', `Folder watching failed: ${describeError(e)}`); this.touch(); });
     await new Promise<void>((r) => w.once('ready', () => r()));
     await Promise.all([...this.logs.values()].map((l) => l.update()));
+    if (this.closed) return;
+    this.tree = fs.watch(this.cfg.path, { recursive: true }, (_e, name) => { if (name && this.touched.size < 200 && !NOISE.test(toPosix(name))) this.touched.add(toPosix(name)); });
+    this.tree.on('error', (e) => { this.tree?.close(); this.tree = null; console.error(`[${this.cfg.id}] ${describeError(e)}`); });
     this.ready = true;
     this.scanArtifacts();
     this.scanGallery();
@@ -125,8 +133,29 @@ export class Project {
     this.closed = true;
     for (const t of this.retries.values()) clearTimeout(t);
     if (this.notify) clearTimeout(this.notify);
+    this.tree?.close();
     await this.capture.close();
     await this.watcher?.close();
+  }
+
+  /** Called every 2 seconds with all open windows and the ones that belong to this project. */
+  follow(all: RawWindow[], mine: RawWindow[]) {
+    if (!this.ready || this.closed || !this.capture.follow(all, mine)) return;
+    // Bots often start a test first and the game after it, so catch up on a test that is already running.
+    const run = [...this.runs.values()].find((r) => this.isTest(r) && r.status === 'running' && !this.overdue(r) && ![...this.clips.values()].some((c) => c.run_id === r.run_id));
+    if (run && this.hooks.config().autoRecord) this.capture.startRecording({ run_id: run.run_id, title: run.title, auto: true }).catch(() => {});
+  }
+
+  /** Turns file events into a short list of what changed. Reading a file also raises events, so its times decide. */
+  private readActivity() {
+    if (!this.touched.size) return false;
+    const fresh = [...this.touched].flatMap((p) => {
+      try { const s = fs.statSync(path.join(this.cfg.path, p)), at = Math.max(s.mtimeMs, s.birthtimeMs); return s.isFile() && Date.now() - at < 60_000 ? [{ path: p, at }] : []; } catch { return []; }
+    }).filter((f) => !this.activity.some((a) => a.path === f.path && a.at === f.at));
+    this.touched.clear();
+    if (!fresh.length) return false;
+    this.activity = [...fresh, ...this.activity.filter((a) => !fresh.some((f) => f.path === a.path))].sort((a, b) => b.at - a.at).slice(0, 8);
+    return true;
   }
 
   private touch() {
@@ -244,12 +273,12 @@ export class Project {
   }
 
   /** Record while any QA or exploit run is active; stop when the last one ends. */
+  private isTest = (r: Run) => r.kind === 'qa' || r.kind === 'exploit';
   private syncRecording(started?: Run) {
-    const isTest = (r: Run) => r.kind === 'qa' || r.kind === 'exploit';
-    if (started && isTest(started) && this.hooks.config().autoRecord && !this.capture.recording) {
+    if (started && this.isTest(started) && this.hooks.config().autoRecord && !this.capture.recording) {
       if (this.capture.ready) this.capture.startRecording({ run_id: started.run_id, title: started.title, auto: true }).catch(() => {});
-      else this.event('recording_skipped', `Not recorded, no window selected: ${started.title}`, started.bot_id);
-    } else if (this.capture.recording?.auto && ![...this.runs.values()].some((r) => isTest(r) && r.status === 'running')) {
+      else this.event('recording_skipped', `No game window is open yet: ${started.title}`, started.bot_id);
+    } else if (this.capture.recording?.auto && ![...this.runs.values()].some((r) => this.isTest(r) && r.status === 'running')) {
       void this.capture.stopRecording();
     }
   }
@@ -306,8 +335,8 @@ export class Project {
     for (const r of late) if (!this.alerted.has(r.run_id)) { this.alerted.add(r.run_id); this.alert('watchdog', `${r.title} passed its time limit`, `Running for more than ${Math.round(this.watchdog / 60)} minutes`); this.event('watchdog', `Over ${this.watchdog}s: ${r.title}`, r.bot_id); }
     const flags = [...late.map((r) => r.run_id), '|', ...[...this.bots.values()].filter(this.stale).map((b) => b.bot_id)].join();
     const shots = this.ticks++ % 5 === 0 && this.scanGallery();
-    const files = this.scanArtifacts();
-    if (files || shots || flags !== this.flags) { this.flags = flags; this.touch(); }
+    const files = this.scanArtifacts(), work = this.readActivity();
+    if (work || files || shots || flags !== this.flags) { this.flags = flags; this.touch(); }
   }
 
   decide(taskId: string, revision: number, decision: Decision, comment: string): Approval {
@@ -357,6 +386,7 @@ export class Project {
       }).sort((a, b) => Number(b.pending) - Number(a.pending) || byTime(a.submitted_at, b.submitted_at)),
       clips: clips.sort((a, b) => byTime(a.started_at, b.started_at)),
       has_rule: this.hasRule,
+      activity: this.activity,
       screenshots: [...this.shots.values(), ...this.gallery].sort((a, b) => b.mtime - a.mtime).slice(0, 60),
       artifacts: this.artifacts,
       issues: [...this.issues].map(([file, message]) => ({ file, message })),

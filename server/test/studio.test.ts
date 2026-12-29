@@ -10,7 +10,7 @@ import { Approval, Control, Finding, Heartbeat, ID_PATTERN, Review, Run } from '
 import type { GitInfo, ProjectState, ServerMessage, SettingsInfo, StudioAlert } from '@studio/shared/state';
 import { newer } from '../../desktop/updater.ts';
 import { createStudio } from '../src/app.ts';
-import { listWindows, JpegSplitter } from '../src/capture.ts';
+import { JpegSplitter, listWindows, ownerOf } from '../src/capture.ts';
 import { ROOT } from '../src/config.ts';
 import { remoteAllowed } from '../src/security.ts';
 
@@ -215,6 +215,26 @@ test('git shows commits and changes', async () => {
   assert.ok(!info.changed.some((c) => c.includes('.studio')), '.studio stays out of git');
 });
 
+test('a game window is matched to its project, and never guessed between two', () => {
+  const ps = [{ id: 'rift', kind: 'minecraft', path: 'C:\\My Code\\Rift' }, { id: 'rift2', kind: 'minecraft', path: 'C:\\My Code\\Rift-2' }, { id: 'rb', kind: 'roblox', path: 'C:\\Rb' }];
+  const at = (process: string, command: string, title = 'x') => ownerOf({ process, command, title }, ps);
+  assert.equal(at('java', '"java.exe" -Dcfg=C:\\My@@0020Code\\Rift\\.gradle\\x.cfg Main'), 'rift');
+  assert.equal(at('java', 'java -cp "c:/my code/rift-2/build/classes"'), 'rift2');
+  assert.equal(at('java', 'java -jar C:\\Other\\launcher.jar'), null);
+  assert.equal(at('RobloxStudioBeta', 'RobloxStudioBeta.exe', 'Place1 - Roblox Studio'), 'rb');
+  assert.equal(at('RobloxStudioBeta', 'RobloxStudioBeta.exe "D:\\Other\\a.rbxl"'), null);
+  assert.equal(at('RobloxPlayerBeta', 'RobloxPlayerBeta.exe'), null, 'playing a game is not working on one');
+  assert.equal(at('WindowsTerminal', 'wt.exe -d "C:\\Rb\\"'), null);
+});
+
+test('changed project files count as activity, build output does not', async () => {
+  fs.mkdirSync(path.join(proj, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'build/out.txt'), 'x');
+  fs.writeFileSync(path.join(proj, 'Boss.java'), 'x');
+  await until('activity', () => state().activity.some((a) => a.path === 'Boss.java'));
+  assert.ok(!state().activity.some((a) => /^(build|\.studio)/.test(a.path)));
+});
+
 test('only a higher version counts as an update', () => {
   assert.deepEqual([newer('2.0.1', '2.0.0'), newer('2.0.10', '2.0.9'), newer('3.0.0', '2.9.9'), newer('2.0.0', '2.0.0'), newer('1.9.9', '2.0.0')], [true, true, true, false, false]);
 });
@@ -238,12 +258,11 @@ test('a real window is streamed, and a test run records a clip by itself', { ski
     for (let i = 0; i < 15 && !hwnd; i++) { hwnd = (await listWindows()).find((w) => w.title === title)?.hwnd ?? ''; if (!hwnd) await new Promise((r) => setTimeout(r, 300)); }
     assert.ok(hwnd, 'test window listed');
     assert.equal((await post('/api/projects/game/capture', { hwnd })).status, 200);
-    const abort = new AbortController();
-    const res = await fetch(`${base}/api/projects/game/stream`, { signal: abort.signal });
+    const live = new WebSocket(`${base.replace('http', 'ws')}/live/game`);
     let frames = 0;
-    const split = new JpegSplitter();
-    for await (const chunk of res.body!) { frames += split.push(Buffer.from(chunk)).length; if (frames >= 10) break; }
-    abort.abort();
+    live.on('message', (d: Buffer) => { if (d[0] === 0xff && d[1] === 0xd8) frames++; });
+    await until('10 frames', () => frames >= 10);
+    live.close();
     assert.ok(frames >= 10);
     const run = { protocol: 1, run_id: 'auto', bot_id: 'qa', kind: 'qa', title: 'Auto', status: 'running', started_at: now() };
     put('runs/auto.json', run);
@@ -255,5 +274,7 @@ test('a real window is streamed, and a test run records a clip by itself', { ski
     assert.ok(secs > 1.5 && secs < 6, `clip is ${secs}s`);
     const part = await fetch(`${base}/api/projects/game/media?path=${encodeURIComponent(clip.path)}`, { headers: { Range: 'bytes=0-99' } });
     assert.equal(part.status, 206);
+    player.kill();
+    await until('closed window let go', () => state().capture.target === null, 12000);
   } finally { player.kill(); }
 });

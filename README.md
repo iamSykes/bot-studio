@@ -21,11 +21,13 @@ Bots appear once they report. Give them this rule, for example in the project's 
 | Key | View | Shows |
 |---|---|---|
 | 1 | Overview | Every bot as a track on a timeline, then pictures, activity and commits |
-| 2 | Theater | One game window live, recordings, and what testers found |
+| 2 | Theater | Every project that is live right now. Click one for its recordings and what testers found |
 | 3 | Review | Before and after pictures, playblasts and questions waiting for you |
 | 4 | Files | Two files, pictures or uncommitted changes side by side |
 
-**Split** keeps the live window beside any view. Esc closes the log and Settings.
+**Split** keeps the live projects beside any view. Esc closes the log and Settings.
+
+Theater finds windows by itself. A game or Blender window belongs to a project when it was started from that project's folder. Roblox Studio and Blender do not always say which file is open, so then the window goes to your only project of that kind. A project without a window counts as live for 10 minutes after a file changes, and shows its newest picture. To choose a window yourself, open the project in Theater.
 
 If a live window is black, choose another method next to it. **Window** follows one window, even behind others. **Screen area** records that part of the screen, with anything on top of it. **Classic** works with old versions of ffmpeg.
 
@@ -49,7 +51,7 @@ It raises the version, runs the tests, builds the installer and publishes it.
 |---|---|
 | `watchdogSeconds` | Warn when a run takes longer (300). Can also be set per project |
 | `staleAfterSeconds` | Show "No signal" after this much silence (600) |
-| `autoRecord` | Record QA and exploit runs while a window is chosen |
+| `autoRecord` | Record QA and exploit runs while the game window is open |
 | `maxClipSeconds` | Longest clip (1800) |
 | `ffmpegPath` | Full path to ffmpeg.exe, if it is not on PATH |
 | `artifacts` | Per project: files shown in Files |

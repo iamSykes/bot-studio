@@ -1,8 +1,9 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import type { Response } from 'express';
+import type { WebSocket } from 'ws';
 import type { Clip } from '@studio/shared/protocol';
 import type { CaptureMethod, CaptureState, StudioState, WindowInfo } from '@studio/shared/state';
 import { ROOT } from './config.ts';
@@ -12,7 +13,7 @@ const run = promisify(execFile);
 const PREVIEW_FPS = 24;
 const RECORD_FPS = 30;
 
-type RawWindow = Omit<WindowInfo, 'suggested'> & { monitorWidth: number; monitorHeight: number };
+export type RawWindow = Omit<WindowInfo, 'suggested'> & { monitorWidth: number; monitorHeight: number; command: string };
 export type FfmpegInfo = StudioState['ffmpeg'] & { bin: string };
 
 export async function detectFfmpeg(configured: string): Promise<FfmpegInfo> {
@@ -40,8 +41,40 @@ async function rawWindows(): Promise<RawWindow[]> {
 }
 
 export async function listWindows(): Promise<WindowInfo[]> {
-  const all = (await rawWindows()).map(({ monitorWidth: _w, monitorHeight: _h, ...w }) => ({ ...w, suggested: SUGGESTED.test(w.process) || /\bminecraft\b/i.test(w.title) }));
+  const all = (await rawWindows()).map(({ monitorWidth: _w, monitorHeight: _h, command: _c, ...w }) => ({ ...w, suggested: SUGGESTED.test(w.process) || /\bminecraft\b/i.test(w.title) }));
   return all.sort((a, b) => Number(b.suggested) - Number(a.suggested) || a.title.localeCompare(b.title));
+}
+
+/** Which project a game window belongs to, or null when that is not certain. */
+export function ownerOf(w: Pick<RawWindow, 'process' | 'title' | 'command'>, projects: { id: string; kind: string; path: string }[]): string | null {
+  if (!/^(RobloxStudio|javaw?$|blender)/i.test(w.process)) return null;
+  // Gradle writes a space as @@0020 and file links write it as %20.
+  const flat = (s: string) => s.replace(/@@0020|%20/g, ' ').replace(/[\\/]+/g, '\\').toLowerCase();
+  const text = flat(`${w.command}"${w.title}"`);
+  const inside = projects.filter((p) => { const dir = flat(p.path); for (let i = text.indexOf(dir); i >= 0; i = text.indexOf(dir, i + 1)) if (/^[\\"';]/.test(text.slice(i + dir.length))) return true; return false; });
+  if (inside.length) return inside.sort((a, b) => b.path.length - a.path.length)[0]!.id;
+  // Studio and Blender often do not say which file is open. With one such project there is nothing to mix up.
+  const kind = /^roblox/i.test(w.process) ? 'roblox' : /^blender/i.test(w.process) ? 'blender' : null;
+  if (!kind || /[a-z]:\\[^"]*\.(rbxlx?|blend)\b/.test(text)) return null;
+  const same = projects.filter((p) => p.kind === kind);
+  return same.length === 1 ? same[0]!.id : null;
+}
+
+/** Keeps one helper process running that reports the open windows every 2 seconds. */
+export class WindowWatch {
+  private proc: ChildProcess | null = null;
+  private closed = false;
+  private onList: (list: RawWindow[]) => void;
+  constructor(onList: (list: RawWindow[]) => void) { this.onList = onList; if (process.platform === 'win32') this.start(); }
+  private start() {
+    const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'server/scripts/list-windows.ps1'), '-Watch', String(process.pid)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    this.proc = proc;
+    createInterface({ input: proc.stdout }).on('line', (line) => { if (this.closed) return; try { this.onList(JSON.parse(line) as RawWindow[]); } catch (e) { console.error(`Window list: ${(e as Error).message}`); } });
+    let ended = false;
+    const again = () => { if (ended) return; ended = true; if (!this.closed) setTimeout(() => { if (!this.closed) this.start(); }, 5000).unref(); };
+    proc.on('error', again).on('close', again);
+  }
+  close() { this.closed = true; this.proc?.kill(); }
 }
 
 export class CaptureError extends Error {}
@@ -91,7 +124,8 @@ interface Deps {
 export class Capture {
   private target: CaptureState['target'] = null;
   private method: CaptureMethod | null = null;
-  private viewers = new Set<Response>();
+  private manual = false;
+  private viewers = new Set<WebSocket>();
   private preview: ChildProcess | null = null;
   private generation = 0;
   private idle: NodeJS.Timeout | null = null;
@@ -106,14 +140,35 @@ export class Capture {
   constructor(deps: Deps) { this.deps = deps; }
 
   state(): CaptureState {
-    return { target: this.target, method: this.method, live: this.live, fps: this.fps, recording: this.recorder?.info ?? null, error: this.error };
+    return { target: this.target, manual: this.manual, method: this.method, live: this.live, fps: this.fps, recording: this.recorder?.info ?? null, error: this.error };
   }
   get recording() { return this.recorder?.info ?? null; }
   get ready() { return this.deps.ffmpeg().available && !!this.target && !!this.method; }
 
+  /** Follows the project's own window as it opens and closes. A window a person picked stays until it closes. Returns true for a new window. */
+  follow(all: RawWindow[], mine: RawWindow[]): boolean {
+    const method = this.deps.ffmpeg().methods[0];
+    if (this.recorder || !method) return false;
+    const open = all.find((w) => w.hwnd === this.target?.hwnd);
+    if (this.manual && !open) this.manual = false;
+    const usable = mine.filter((w) => !w.minimized).sort((a, b) => b.width * b.height - a.width * a.height);
+    const next = this.manual ? open! : (usable.find((w) => w.hwnd === this.target?.hwnd) ?? usable[0]);
+    if (next?.hwnd === this.target?.hwnd) {
+      if (next && this.target && next.title !== this.target.title) { this.target.title = next.title; this.deps.changed(); }
+      return false;
+    }
+    this.target = next ? { hwnd: next.hwnd, title: next.title, process: next.process } : null;
+    this.method = next ? method : null;
+    this.error = null;
+    this.stopPreview();
+    this.deps.changed();
+    return !!next;
+  }
+
+  /** null goes back to following the project's own window. */
   async setTarget(hwnd: string | null, method?: CaptureMethod) {
     if (this.recorder) throw new CaptureError('Stop the recording before changing the window.');
-    if (hwnd === null) { this.target = null; this.method = null; }
+    if (hwnd === null) { this.target = null; this.method = null; this.manual = false; }
     else {
       const { methods, available } = this.deps.ffmpeg();
       const chosen = method ?? methods[0];
@@ -123,18 +178,21 @@ export class Capture {
       if (!win) throw new CaptureError('That window is no longer open. Refresh the list and pick again.');
       this.target = { hwnd, title: win.title, process: win.process };
       this.method = chosen;
+      this.manual = true;
     }
     this.error = null;
     this.stopPreview();
     this.deps.changed();
   }
 
-  addViewer(res: Response) {
-    res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-    this.viewers.add(res);
+  /** Sends every frame as one binary message. */
+  addViewer(ws: WebSocket) {
+    if (!this.ready) { ws.close(); return; }
+    this.viewers.add(ws);
     if (this.idle) { clearTimeout(this.idle); this.idle = null; }
-    res.on('close', () => {
-      this.viewers.delete(res);
+    ws.on('error', () => ws.terminate());
+    ws.on('close', () => {
+      this.viewers.delete(ws);
       if (!this.viewers.size && !this.idle) this.idle = setTimeout(() => { this.idle = null; if (!this.viewers.size) this.stopPreview(); }, 3000);
     });
     if (!this.preview) void this.startPreview();
@@ -162,10 +220,7 @@ export class Capture {
         this.frames++;
         if (!this.live) { this.live = true; this.deps.changed(); }
         for (const v of this.viewers) {
-          if (v.writableNeedDrain) continue; // a slow viewer skips frames instead of falling behind
-          v.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.length}\r\n\r\n`);
-          v.write(jpg);
-          v.write('\r\n');
+          if (v.bufferedAmount < 1 << 20) v.send(jpg); // a slow viewer skips frames instead of falling behind
         }
       }
     });
@@ -191,7 +246,7 @@ export class Capture {
     this.meter = null; this.frames = 0; this.fps = 0;
     const was = this.live; this.live = false;
     p?.kill();
-    for (const v of this.viewers) v.end();
+    for (const v of this.viewers) v.close();
     this.viewers.clear();
     if (was) this.deps.changed();
   }

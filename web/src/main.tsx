@@ -1,17 +1,18 @@
-import { StrictMode, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Fragment, StrictMode, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Columns2, FileText, ListVideo, MonitorPlay, Settings2, SquareSplitHorizontal } from 'lucide-react';
 import type { ProjectState } from '@studio/shared/state';
 import './index.css';
 import { desktop, useUpdate } from './desktop';
 import { LogPane } from './LogPane';
-import { api, connect, ShellContext, useStudio, type GoTarget, type LogTarget, type Shell, type View } from './store';
+import { api, connect, ShellContext, useNow, useStudio, type GoTarget, type LogTarget, type Shell, type View } from './store';
 import { Button, Code, Empty, listKeys, Select } from './ui';
 import { Files } from './views/Files';
 import { needCount, Overview } from './views/Overview';
 import { Review } from './views/Review';
 import { Settings } from './views/Settings';
 import { Theater } from './views/Theater';
+import { isLive, Wall } from './views/Wall';
 
 const VIEWS: { id: View; label: string; icon: typeof ListVideo }[] = [
   { id: 'overview', label: 'Overview', icon: ListVideo },
@@ -44,9 +45,10 @@ function PinScreen() {
 
 function ProjectLine({ p }: { p: ProjectState }) {
   const need = needCount(p), working = p.bots.filter((b) => b.status === 'running' && !b.stale).length;
+  const now = useNow();
   if (!p.available) return <span className="block text-[12px] text-bad">Folder not found</span>;
   if (need) return <span className="block text-[12px] text-need">{need} {need === 1 ? 'needs' : 'need'} you</span>;
-  return <span className="block text-[12px] text-faint">{working ? `${working} working` : p.bots.length ? 'Nothing running' : 'No bots reporting'}</span>;
+  return <span className="block text-[12px] text-faint">{working ? `${working} working` : isLive(p, now) ? 'Live now' : p.bots.length ? 'Nothing running' : 'No bots reporting'}</span>;
 }
 
 function App() {
@@ -57,13 +59,15 @@ function App() {
   const [split, setSplit] = useSaved<'on' | 'off'>('studio.split', 'off');
   const [settings, setSettings] = useState(false);
   const [target, setTarget] = useState<GoTarget | null>(null);
+  /** Theater shows every live project, or one in detail. */
+  const [focus, setFocus] = useState(false);
   const [log, setLog] = useState<LogTarget | null>(null);
   const [note, setNote] = useState<{ text: string; id: number } | null>(null);
   const project = studio?.projects.find((p) => p.id === projectId) ?? studio?.projects[0];
   const toast = useCallback((text: string) => setNote({ text, id: Date.now() }), []);
   const run = useCallback(async (a: Promise<unknown>, done?: string) => { try { await a; if (done) toast(done); return true; } catch (e) { toast((e as Error).message); return false; } }, [toast]);
-  const go = useCallback((v: View, t?: GoTarget) => { setSettings(false); setTarget(t ?? null); setView(v); }, [setView]);
-  const open = useCallback((id: string) => { setLog(null); setTarget(null); setSettings(false); setProjectId(id); }, [setProjectId]);
+  const go = useCallback((v: View, t?: GoTarget) => { setSettings(false); setTarget(t ?? null); setFocus(!!t); setView(v); }, [setView]);
+  const open = useCallback((id: string) => { setLog(null); setTarget(null); setSettings(false); setFocus(true); setProjectId(id); }, [setProjectId]);
   useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(null), 5000); return () => clearTimeout(t); }, [note]);
   useEffect(() => desktop?.onGo((to) => { open(to.project); if (VIEWS.some((v) => v.id === to.view)) go(to.view as View); }), [open, go]);
   useEffect(() => {
@@ -71,7 +75,7 @@ function App() {
       if (e.ctrlKey || e.altKey || e.metaKey || (e.target as HTMLElement).closest('input, textarea, select')) return;
       const v = VIEWS[Number(e.key) - 1];
       if (v) go(v.id);
-      else if (e.key === 'Escape') { setLog(null); setSettings(false); }
+      else if (e.key === 'Escape') { setLog(null); setSettings(false); setFocus(false); }
     };
     addEventListener('keydown', key);
     return () => removeEventListener('keydown', key);
@@ -84,7 +88,8 @@ function App() {
   if (!studio) return <main className="drag grid h-dvh place-content-center text-soft">Starting…</main>;
   const showSettings = settings || !project;
   const splitOn = split === 'on' && !showSettings;
-  const body = view === 'theater' && !splitOn ? <Theater /> : view === 'review' ? <Review /> : view === 'files' ? <Files /> : <Overview />;
+  const wall = view === 'theater' && !focus && !splitOn && !showSettings;
+  const body = view === 'theater' && (focus || !splitOn) ? (focus ? <Theater compact={splitOn} /> : <Wall onOpen={open} />) : view === 'review' ? <Review /> : view === 'files' ? <Files /> : <Overview />;
   const pending = project?.reviews.filter((r) => r.pending).length ?? 0;
   const problem = link === 'lost' ? 'Connection lost. Trying again…' : studio.config_error;
   return (
@@ -92,7 +97,7 @@ function App() {
       <aside className="flex w-[232px] shrink-0 flex-col border-r bg-rail max-lg:hidden">
         <h1 className="drag flex h-13 shrink-0 items-center px-4 text-[15px] font-semibold">Bot Studio</h1>
         <nav aria-label="Projects" onKeyDown={listKeys} className="min-h-0 flex-1 overflow-auto px-2">
-          <ul className="grid gap-0.5">{studio.projects.map((p) => { const on = p === project && !showSettings; return <li key={p.id}><button type="button" data-item aria-current={on || undefined} onClick={() => open(p.id)} className={`block w-full rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ${on ? 'bg-raised' : 'hover:bg-hover'}`}><span className="block truncate">{p.name}</span><ProjectLine p={p} /></button></li>; })}</ul>
+          <ul className="grid gap-0.5">{studio.projects.map((p) => { const on = p === project && !showSettings && !wall; return <li key={p.id}><button type="button" data-item aria-current={on || undefined} onClick={() => open(p.id)} className={`block w-full rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ${on ? 'bg-raised' : 'hover:bg-hover'}`}><span className="block truncate">{p.name}</span><ProjectLine p={p} /></button></li>; })}</ul>
         </nav>
         <div className="grid gap-0.5 p-2">
           {update.phase === 'ready' && <button type="button" onClick={() => void desktop!.installUpdate()} className="rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-hover"><span className="block">Restart to update</span><span className="block text-[12px] text-faint">Version {update.version} is ready</span></button>}
@@ -104,15 +109,15 @@ function App() {
           <Select aria-label="Project" value={showSettings ? '' : project.id} onChange={(e) => open(e.target.value)} className="flex-1 lg:hidden">{showSettings && <option value="">Settings</option>}{studio.projects.map((p) => <option key={p.id} value={p.id}>{p.name}{needCount(p) ? ` (${needCount(p)})` : ''}</option>)}</Select>
           {showSettings ? <p className="px-2 max-lg:hidden">Settings</p> : <nav aria-label="Views" className="flex gap-1 max-lg:hidden">{VIEWS.map((v, i) => <Button key={v.id} variant={view === v.id ? 'plain' : 'quiet'} aria-current={view === v.id ? 'page' : undefined} title={`${v.label} (${i + 1})`} onClick={() => go(v.id)}>{v.label}{v.id === 'review' && pending > 0 && <span className="num text-need">{pending}</span>}</Button>)}</nav>}
           <span className="flex-1 max-lg:hidden" />
-          {!showSettings && <Button variant={splitOn ? 'plain' : 'quiet'} aria-pressed={splitOn} title="Keep the live window beside any view" onClick={() => setSplit(split === 'on' ? 'off' : 'on')}><Columns2 />Split</Button>}
+          {!showSettings && <Button variant={splitOn ? 'plain' : 'quiet'} aria-pressed={splitOn} title="Keep everything live beside any view" onClick={() => setSplit(split === 'on' ? 'off' : 'on')}><Columns2 />Split</Button>}
           <Button variant="quiet" className="lg:hidden" aria-label="Settings" onClick={() => setSettings(!settings)}><Settings2 /></Button>
         </header>
         {problem && <p role="alert" className="shrink-0 border-b px-4 py-2 text-bad">{problem}</p>}
         {showSettings || !shell ? <main className="min-h-0 flex-1 overflow-auto"><Settings run={run} /></main> : (
           <ShellContext value={shell}>
-            <main key={project.id} className="min-h-0 flex-1 overflow-auto">
-              {!project.available ? <Empty title={`${project.name} was not found`}><p>Looked in <Code>{project.path}</Code></p><p className="mt-2">Move the folder back, or disconnect it in Settings. This page updates by itself.</p></Empty>
-                : splitOn ? <div className="grid min-h-0 lg:h-full lg:grid-cols-2"><div className="min-h-0 lg:border-r"><Theater compact /></div><div className="min-h-0 min-w-0 overflow-auto max-lg:border-t">{body}</div></div> : body}
+            <main className="min-h-0 flex-1 overflow-auto">
+              {!project.available && !wall ? <Empty title={`${project.name} was not found`}><p>Looked in <Code>{project.path}</Code></p><p className="mt-2">Move the folder back, or disconnect it in Settings. This page updates by itself.</p></Empty>
+                : splitOn ? <div className="grid min-h-0 lg:h-full lg:grid-cols-2"><div className="min-h-0 lg:border-r"><Wall compact onOpen={(id) => { open(id); setView('theater'); }} /></div><div key={project.id} className="min-h-0 min-w-0 overflow-auto max-lg:border-t">{body}</div></div> : <Fragment key={wall ? 'wall' : project.id}>{body}</Fragment>}
             </main>
             {log && project.available && <LogPane target={log} />}
           </ShellContext>

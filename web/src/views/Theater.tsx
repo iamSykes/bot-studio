@@ -1,37 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Circle, RefreshCw, Square } from 'lucide-react';
+import { ChevronLeft, Circle, RefreshCw, Square } from 'lucide-react';
 import type { Severity } from '@studio/shared/protocol';
 import type { CaptureMethod, ClipState, FindingState, WindowInfo } from '@studio/shared/state';
 import { botName, clipFor, clockTime, dateTime, duration } from '../lib';
 import { api, mediaUrl, projectUrl, useNow, useShell, useStudio } from '../store';
+import { LiveView } from '../LiveView';
 import { Button, Code, listKeys, PaneTitle, runWord, Select, SEVERITY, severityInk } from '../ui';
 
 const METHOD: Record<CaptureMethod, string> = { gfxcapture: 'Window', ddagrab: 'Screen area', gdigrab: 'Classic' };
 type Playing = { clip: ClipState; at: number; key: number } | null;
 
-function LiveImage({ src }: { src: string }) {
-  const ref = useRef<HTMLImageElement>(null);
-  // Clearing src closes the stream; browsers otherwise keep reading it after the image is gone.
-  useEffect(() => { const el = ref.current; if (el) el.src = src; return () => { if (el) el.src = ''; }; }, [src]);
-  return <img ref={ref} alt="Live view of the selected window" className="absolute inset-0 size-full object-contain" />;
-}
-
 function Stage() {
   const { project, run } = useShell();
   const { ffmpeg } = useStudio().studio!;
-  const [nonce, setNonce] = useState(0);
   const cap = project.capture, shot = project.screenshots[0];
   if (!ffmpeg.available || !cap.target) return (
     <>
       {shot && <img src={mediaUrl(project, shot.path, shot.mtime)} alt="Newest picture from this project" className="absolute inset-0 size-full object-contain" />}
       <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-center gap-x-4 gap-y-2 bg-well/90 px-4 py-3">
-        <p className="min-w-0 flex-1">{ffmpeg.available ? 'Choose a window above to watch it live' : <>Live view needs ffmpeg. Run <Code>winget install Gyan.FFmpeg</Code>, then restart.</>}{shot && <span className="block text-[13px] text-faint">Showing the newest picture, {dateTime(new Date(shot.mtime).toISOString())}</span>}</p>
+        <p className="min-w-0 flex-1">{ffmpeg.available ? 'The game shows up here by itself when it opens' : <>Live view needs ffmpeg. Run <Code>winget install Gyan.FFmpeg</Code>, then restart.</>}{shot && <span className="block text-[13px] text-faint">Showing the newest picture, {dateTime(new Date(shot.mtime).toISOString())}</span>}</p>
         {!ffmpeg.available && <Button onClick={() => void run(api('/api/ffmpeg/recheck', {}))}>Check again</Button>}
       </div>
     </>
   );
-  if (cap.error && !cap.live) return <div className="absolute inset-0 grid place-content-center gap-3 p-6"><p>The live view stopped</p><p className="max-w-[56ch] text-soft">{cap.error}</p><div><Button onClick={() => setNonce((n) => n + 1)}>Try again</Button></div>{nonce > 0 && <LiveImage src={projectUrl(project, `stream?n=${nonce}`)} />}</div>;
-  return <><LiveImage key={`${cap.target.hwnd}${cap.method}${nonce}`} src={projectUrl(project, `stream?w=${cap.target.hwnd}-${cap.method}-${nonce}`)} />{!cap.live && <p className="absolute inset-0 grid place-content-center text-soft">Opening the window…</p>}</>;
+  return <LiveView project={project} />;
 }
 
 function Clip({ playing, onSeek }: { playing: NonNullable<Playing>; onSeek: (at: number) => void }) {
@@ -56,7 +48,7 @@ function Clip({ playing, onSeek }: { playing: NonNullable<Playing>; onSeek: (at:
 }
 
 function Source() {
-  const { project, run, toast } = useShell();
+  const { project, run, toast, go } = useShell();
   const { ffmpeg } = useStudio().studio!;
   const now = useNow();
   const [windows, setWindows] = useState<WindowInfo[] | null>(null);
@@ -71,9 +63,10 @@ function Source() {
   const locked = busy || !!cap.recording;
   return (
     <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 px-2 max-lg:py-1">
-      <Select aria-label="Window to watch" className="min-w-40 flex-1" disabled={locked} value={cap.target?.hwnd ?? ''} onChange={(e) => void pick(e.target.value || null)}>
-        <option value="">{windows ? 'Choose a window' : 'Looking for windows…'}</option>
-        {cap.target && !windows?.some((w) => w.hwnd === cap.target?.hwnd) && <option value={cap.target.hwnd}>{cap.target.title}</option>}
+      <Button variant="quiet" onClick={() => go('theater')}><ChevronLeft />All live</Button>
+      <Select aria-label="Window to watch" className="min-w-40 flex-1" disabled={locked} value={cap.manual ? (cap.target?.hwnd ?? '') : ''} onChange={(e) => void pick(e.target.value || null)}>
+        <option value="">Automatic{!cap.manual && cap.target ? `, ${cap.target.title}` : ''}</option>
+        {cap.manual && cap.target && !windows?.some((w) => w.hwnd === cap.target?.hwnd) && <option value={cap.target.hwnd}>{cap.target.title}</option>}
         {games.length > 0 && <optgroup label="Games and tools">{games.map(option)}</optgroup>}
         <optgroup label="Other windows">{others.map(option)}</optgroup>
       </Select>
@@ -154,7 +147,7 @@ export function Theater({ compact = false }: { compact?: boolean }) {
         <div className={`relative w-full bg-well max-lg:aspect-video ${compact ? 'aspect-video' : 'min-h-0 lg:flex-1'}`}>{playing ? <Clip playing={playing} onSeek={(at) => play(playing.clip, at)} /> : <Stage />}</div>
         <footer className="flex min-h-11 shrink-0 items-center gap-4 pr-2 pl-4 text-[13px]">
           {playing ? <><p className="min-w-0 flex-1 truncate">{playing.clip.title}{playing.clip.has_times && <span className="text-faint">, {dateTime(playing.clip.started_at)}</span>}</p><Button onClick={() => setPlaying(null)}>Back to live</Button></>
-            : <><p className="min-w-0 flex-1 truncate text-soft">{cap.target?.title ?? 'No window chosen'}</p>{cap.recording && <span className="flex items-center gap-2 pr-2 text-bad"><span className="lamp size-2 rounded-full bg-bad" />{cap.recording.auto ? 'Recording this test' : 'Recording'}</span>}{cap.live && <span className="num pr-2 text-faint">{cap.fps} fps</span>}</>}
+            : <><p className="min-w-0 flex-1 truncate text-soft">{cap.target?.title ?? 'No window open'}</p>{cap.recording && <span className="flex items-center gap-2 pr-2 text-bad"><span className="lamp size-2 rounded-full bg-bad" />{cap.recording.auto ? 'Recording this test' : 'Recording'}</span>}{cap.live && <span className="num pr-2 text-faint">{cap.fps} fps</span>}</>}
         </footer>
         {!compact && <Runs playing={playing} onPlay={(c) => play(c)} />}
       </div>

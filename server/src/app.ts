@@ -9,7 +9,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { z } from 'zod';
 import { DECISIONS } from '@studio/shared/protocol';
 import type { GitInfo, SettingsInfo, StudioAlert, ServerMessage, StudioState } from '@studio/shared/state';
-import { CaptureError, detectFfmpeg, listWindows } from './capture.ts';
+import { CaptureError, detectFfmpeg, listWindows, ownerOf, WindowWatch } from './capture.ts';
 import { configPath, describeError, detectKind, editConfig, loadConfig, ROOT, type Config } from './config.ts';
 import { Store } from './db.ts';
 import { readText, resolveInside } from './files.ts';
@@ -34,6 +34,7 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   const lock = new PinLock(() => cfg.pin);
   const projects = new Map<string, Project>();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const video = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 
   const globals = (): Omit<StudioState, 'projects'> => ({
     ffmpeg: { available: ffmpeg.available, version: ffmpeg.version, methods: ffmpeg.methods },
@@ -92,6 +93,10 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
       } catch (e) { configError = `studio.config.json was not applied: ${describeError(e)}`; }
       broadcast(snapshot());
   }));
+  const windows = new WindowWatch((list) => {
+    const owners = new Map(list.map((w) => [w.hwnd, ownerOf(w, cfg.projects)]));
+    for (const p of projects.values()) p.follow(list, list.filter((w) => owners.get(w.hwnd) === p.cfg.id));
+  });
   const ticker = setInterval(() => { for (const p of projects.values()) p.tick(); }, 1000);
 
   const app = express();
@@ -133,11 +138,6 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     const b = z.object({ hwnd: z.string().regex(/^\d{1,20}$/).nullable(), method: z.enum(['gfxcapture', 'ddagrab', 'gdigrab']).optional() }).parse(req.body);
     await project(req).capture.setTarget(b.hwnd, b.method);
     res.json({ ok: true });
-  });
-  app.get('/api/projects/:id/stream', (req, res) => {
-    const p = project(req);
-    if (!p.capture.ready) throw new HttpError(409, 'Pick a window first.');
-    p.capture.addViewer(res);
   });
   app.post('/api/projects/:id/record', async (req, res) => {
     const { action } = z.object({ action: z.enum(['start', 'stop']) }).parse(req.body);
@@ -250,7 +250,11 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   const server = http.createServer(app);
   server.on('connection', (s) => { if (!remoteAllowed(s.remoteAddress, { ALLOW_LAN_BIND: bound.lan, remoteAccess: cfg.remoteAccess })) s.destroy(); });
   server.on('upgrade', (req, socket, head) => {
-    if (new URL(req.url ?? '/', 'http://x').pathname !== '/ws' || !sameSite(req) || !lock.unlocked(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
+    const at = new URL(req.url ?? '/', 'http://x').pathname;
+    // Video has its own sockets: a browser opens only 6 ordinary connections, which a few streams would use up.
+    const live = projects.get(/^\/live\/([\w.-]+)$/.exec(at)?.[1] ?? '');
+    if ((at !== '/ws' && !live) || !sameSite(req) || !lock.unlocked(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
+    if (live) { video.handleUpgrade(req, socket, head, (ws) => { ws.on('error', () => ws.terminate()); live.capture.addViewer(ws); }); return; }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
   const alive = new WeakSet<WebSocket>();
@@ -271,10 +275,11 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     }),
     async close() {
       clearInterval(ticker); clearInterval(ping);
+      windows.close();
       if (reload) clearTimeout(reload);
       await cfgWatch.close();
       await Promise.all([...projects.values()].map((p) => p.close()));
-      for (const c of wss.clients) c.terminate();
+      for (const c of [...wss.clients, ...video.clients]) c.terminate();
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
       store.close();

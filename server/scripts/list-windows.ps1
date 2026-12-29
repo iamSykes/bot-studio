@@ -1,4 +1,6 @@
 # Lists visible top-level windows as JSON. Read-only.
+# With -Watch <process id> it prints a fresh list every 2 seconds until that process ends.
+param([int]$Watch = 0)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -ReferencedAssemblies System.Drawing @'
@@ -43,9 +45,23 @@ public class StudioWindows {
   }
 }
 '@
+# Command lines tell which project a game belongs to. Only games and 3D tools are asked, once each.
+$commands = @{}
+function Read-Command($id, $name) {
+  if ($name -notmatch '^(RobloxStudio|javaw?$|blender)') { return '' }
+  if (-not $commands.ContainsKey($id)) {
+    try { $commands[$id] = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$id" -Property CommandLine).CommandLine } catch { $commands[$id] = '' }
+  }
+  return $commands[$id]
+}
+function Write-Windows {
 $names = @{}
 Get-Process | ForEach-Object { $names[[uint32]$_.Id] = $_.ProcessName }
+foreach ($id in @($commands.Keys)) { if (-not $names.ContainsKey($id)) { $commands.Remove($id) } }
 $out = @([StudioWindows]::All() | ForEach-Object {
-  [pscustomobject]@{ hwnd = $_.hwnd; title = $_.title; process = [string]$names[$_.pid]; x = $_.x; y = $_.y; width = $_.w; height = $_.h; monitor = $_.monitor; monitorWidth = $_.mw; monitorHeight = $_.mh; minimized = $_.minimized }
+  [pscustomobject]@{ command = [string](Read-Command $_.pid $names[$_.pid]); hwnd = $_.hwnd; title = $_.title; process = [string]$names[$_.pid]; x = $_.x; y = $_.y; width = $_.w; height = $_.h; monitor = $_.monitor; monitorWidth = $_.mw; monitorHeight = $_.mh; minimized = $_.minimized }
 })
-ConvertTo-Json -InputObject $out -Compress
+[Console]::Out.WriteLine((ConvertTo-Json -InputObject $out -Compress))
+}
+Write-Windows
+while ($Watch -and (Get-Process -Id $Watch -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2; Write-Windows }

@@ -47,7 +47,7 @@ export function Settings({ run }: { run: (a: Promise<unknown>, done?: string) =>
           : <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void add(folder); }}><input aria-label="Project folder" placeholder="C:\Games\MyGame" disabled={off} value={folder} onChange={(e) => setFolder(e.target.value)} className="h-8 min-w-0 flex-1 rounded-lg bg-well px-3 placeholder:text-faint disabled:opacity-40" /><Button type="submit" disabled={off || !folder}>Connect</Button></form>}
       </Group>
       <Group title="Testing">
-        <Line label="Record tests" note="Saves a clip of every QA and exploit run while a window is chosen in Theater"><Switch label="Record tests" disabled={off} on={info.autoRecord} onChange={(v) => void save({ autoRecord: v })} /></Line>
+        <Line label="Record tests" note="Saves a clip of every QA and exploit run while the game window is open"><Switch label="Record tests" disabled={off} on={info.autoRecord} onChange={(v) => void save({ autoRecord: v })} /></Line>
         <Line label="Time limit for a run" note="You are told when a test or render takes longer"><Minutes label="Time limit for a run in minutes" value={info.watchdogSeconds} disabled={off} onSave={(v) => void save({ watchdogSeconds: v })} /></Line>
         <Line label="No signal after" note="How long a working bot may stay silent"><Minutes label="No signal after, in minutes" value={info.staleAfterSeconds} disabled={off} onSave={(v) => void save({ staleAfterSeconds: v })} /></Line>
       </Group>

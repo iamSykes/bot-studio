@@ -26,6 +26,8 @@ export interface WindowInfo {
 }
 export interface CaptureState {
   target: { hwnd: string; title: string; process: string } | null;
+  /** Picked by a person. Otherwise the studio follows the project's own window. */
+  manual: boolean;
   method: CaptureMethod | null;
   live: boolean;
   fps: number;
@@ -36,6 +38,8 @@ export interface CaptureState {
 export interface ProjectState {
   /** The project's rules already tell bots to report here. */
   has_rule: boolean;
+  /** Project files changed since the studio started, newest first. */
+  activity: { path: string; at: number }[];
   id: string; name: string; kind: string; path: string;
   available: boolean;
   watchdog_seconds: number;
