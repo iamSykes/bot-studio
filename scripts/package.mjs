@@ -13,6 +13,7 @@ const copy = (from, to) => fs.cpSync(path.join(ROOT, from), at(to), { recursive:
 const sh = (cmd) => { if (spawnSync(cmd, { cwd: ROOT, stdio: 'inherit', shell: true }).status) process.exit(1); };
 
 sh('npm run build');
+if (!fs.existsSync(path.join(ROOT, 'release/phone-link.exe'))) { console.error('Build release/phone-link.exe first: npm run phone-link'); process.exit(1); }
 fs.rmSync(STAGE, { recursive: true, force: true });
 fs.mkdirSync(STAGE, { recursive: true });
 const bundle = await rolldown({ input: { main: path.join(ROOT, 'desktop/main.ts') }, platform: 'node', external: ['electron', 'better-sqlite3'], transform: { define: { UPDATE_REPO: JSON.stringify(pkg.updates) } } });
@@ -20,7 +21,7 @@ await bundle.write({ dir: STAGE, format: 'esm', entryFileNames: '[name].js', chu
 await bundle.close();
 copy('desktop/preload.cjs', 'preload.cjs');
 copy('desktop/icon.png', 'icon.png');
-for (const f of ['web/dist', 'BOT_PROTOCOL.md', 'bot/studio.mjs', 'bot/claude-hook.mjs', 'server/scripts/list-windows.ps1']) copy(f, path.join('studio', f));
+for (const f of ['web/dist', 'BOT_PROTOCOL.md', 'bot/studio.mjs', 'bot/claude-hook.mjs', 'server/scripts/list-windows.ps1', 'release/phone-link.exe']) copy(f, path.join('studio', f));
 const sqlite = 'node_modules/better-sqlite3';
 for (const f of ['lib', 'LICENSE', 'prebuilds/win32-x64.node']) copy(`${sqlite}/${f}`, `${sqlite}/${f}`);
 const { name, version, main, license } = JSON.parse(fs.readFileSync(path.join(ROOT, sqlite, 'package.json'), 'utf8'));

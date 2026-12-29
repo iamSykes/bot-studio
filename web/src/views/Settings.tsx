@@ -21,12 +21,22 @@ function Updates() {
   return <Line label={`Version ${desktop.version}`} note={note}>{s.phase === 'ready' ? <Button variant="primary" onClick={() => void desktop!.installUpdate()}>Restart and update</Button> : <Button disabled={s.phase === 'checking' || s.phase === 'downloading'} onClick={() => void desktop!.checkForUpdate()}>Check for updates</Button>}</Line>;
 }
 
+const PHONE = {
+  off: 'Works anywhere through Tailscale, only for devices signed in to your account',
+  starting: 'Connecting to Tailscale…',
+  sign_in: 'Sign in once to finish',
+  ready: 'Your own Tailscale devices can connect from anywhere',
+  error: 'Tailscale could not connect',
+};
+
 export function Settings({ run }: { run: (a: Promise<unknown>, done?: string) => Promise<boolean> }) {
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [folder, setFolder] = useState('');
   const [removing, setRemoving] = useState<string | null>(null);
   const load = useCallback(() => void api<SettingsInfo>('/api/settings').then(setInfo).catch(() => {}), []);
+  const waiting = info?.phone.state === 'starting' || info?.phone.state === 'sign_in';
+  useEffect(() => { if (!waiting) return; const t = setInterval(load, 2000); return () => clearInterval(t); }, [waiting, load]);
   useEffect(() => { load(); if (desktop) void desktop.prefs().then(setPrefs); }, [load]);
   if (!info) return <p className="p-6 text-faint">Loading…</p>;
   const save = async (change: object) => { await run(api('/api/settings', change), 'Saved'); load(); };
@@ -60,7 +70,11 @@ export function Settings({ run }: { run: (a: Promise<unknown>, done?: string) =>
         <Line label="Keep running when closed" note="Stays next to the clock, so tests are still recorded"><Switch label="Keep running when closed" on={prefs.background} onChange={(v) => void desktop!.setPrefs({ background: v }).then(setPrefs)} /></Line>
       </Group>}
       <Group title="Phone">
-        <Line label={info.remoteAccess === 'off' ? 'Only this PC can connect' : info.remoteAccess === 'lan' ? 'Your home network and Tailscale can connect' : 'Your Tailscale devices can connect'} note={info.remoteAccess === 'off' ? <>To allow your phone, set <Code>ALLOW_LAN_BIND</Code> to true and add a <Code>pin</Code> in the settings file, then restart</> : info.pin ? 'A PIN is needed' : <span className="text-bad">No PIN is set. Add a pin in the settings file</span>} />
+        <Line label="Open Bot Studio on my phone" note={PHONE[info.phone.state]}><Switch label="Open Bot Studio on my phone" disabled={off} on={info.phone.state !== 'off'} onChange={async (on) => { await run(api('/api/settings/phone', { on })); load(); }} /></Line>
+        {info.phone.state === 'sign_in' && !off && <div><a href={info.phone.login} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-lg bg-fg px-3 text-[13px] font-medium text-page">Sign in to Tailscale</a></div>}
+        {info.phone.state === 'ready' && <p className="text-soft">Address: <Code>{info.phone.address}</Code></p>}
+        {info.phone.state === 'error' && <p className="text-bad">{info.phone.error}</p>}
+        {info.remoteAccess !== 'off' && <p className={info.pin ? 'text-soft' : 'text-bad'}>{info.remoteAccess === 'lan' ? 'Your home network can connect too' : 'Tailscale on this PC can connect too'}{info.pin ? ', with the PIN' : ', and no PIN is set'}</p>}
         <p className="text-[13px] text-faint">Settings file: <Code>{info.file}</Code></p>
       </Group>
       <Group title="Updates"><Updates /></Group>

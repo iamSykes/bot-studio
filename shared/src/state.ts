@@ -80,7 +80,8 @@ export type ServerMessage =
   | { type: 'log'; project: string; bot: string; lines: LogLine[]; reset: boolean };
 
 export interface GitInfo { branch: string; commits: { hash: string; at: string; subject: string }[]; changed: string[]; diff: string; truncated: boolean }
-export interface SettingsInfo { file: string; editable: boolean; watchdogSeconds: number; staleAfterSeconds: number; autoRecord: boolean; claude: { on: boolean; file: string }; remoteAccess: 'off' | 'tailscale' | 'lan'; pin: boolean; projects: { id: string; name: string; kind: string; path: string }[] }
+export type PhoneState = { state: 'off' | 'starting' } | { state: 'sign_in'; login: string } | { state: 'ready'; address: string } | { state: 'error'; error: string };
+export interface SettingsInfo { phone: PhoneState; file: string; editable: boolean; watchdogSeconds: number; staleAfterSeconds: number; autoRecord: boolean; claude: { on: boolean; file: string }; remoteAccess: 'off' | 'tailscale' | 'lan'; pin: boolean; projects: { id: string; name: string; kind: string; path: string }[] }
 export interface StudioAlert { kind: 'review' | 'critical' | 'watchdog' | 'error'; project: string; title: string; body: string }
 
 export interface HistoryEvent { id: number; ts: string; type: string; bot_id: string | null; message: string }

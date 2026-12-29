@@ -14,6 +14,7 @@ import { Chats } from '../src/chats.ts';
 import { JpegSplitter, ownerOf } from '../src/capture.ts';
 import { ROOT } from '../src/config.ts';
 import { worktrees } from '../src/files.ts';
+import { PhoneLink } from '../src/phone.ts';
 import { remoteAllowed } from '../src/security.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-test-'));
@@ -158,6 +159,26 @@ test('config edits apply live, mistakes are reported, and the PIN locks everythi
   assert.equal((await post('/api/login', { pin: '4321' })).status, 401, 'locked out after repeated misses');
   fs.writeFileSync(cfgFile, JSON.stringify(baseCfg));
   await until('pin removed', () => studio.config.pin === '');
+});
+
+test('phone access is switched on this PC only, and shows the sign-in link', async () => {
+  const dir = path.join(tmp, 'phone'), link = new PhoneLink(process.execPath, dir, cfgFile);
+  const write = (s: object) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ at: now(), ...s })); };
+  assert.equal(link.state().state, 'off');
+  link.set(true);
+  try {
+    assert.equal(link.state().state, 'starting');
+    write({ state: 'sign_in', login: 'https://login.tailscale.com/a/x' });
+    assert.deepEqual(link.state(), { state: 'sign_in', login: 'https://login.tailscale.com/a/x' });
+    write({ state: 'sign_in', login: 'https://evil.example/' });
+    assert.equal(link.state().state, 'starting', 'only Tailscale links are offered');
+    write({ state: 'ready', address: 'bot-studio.x.ts.net' });
+    assert.deepEqual(link.state(), { state: 'ready', address: 'bot-studio.x.ts.net' });
+    write({ state: 'ready', address: 'a', at: new Date(Date.now() - 60_000).toISOString() });
+    assert.equal(link.state().state, 'starting', 'an old status is not trusted');
+  } finally { link.close(); }
+  const far = await fetch(`${base}/api/settings/phone`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '100.64.1.2' }, body: '{"on":true}' });
+  assert.equal(far.status, 403);
 });
 
 test('the bot helper reports work, asks for approval and reads the decision', async () => {

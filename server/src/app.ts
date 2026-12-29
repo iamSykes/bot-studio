@@ -11,6 +11,7 @@ import { DECISIONS } from '@studio/shared/protocol';
 import type { GitInfo, SettingsInfo, StudioAlert, ServerMessage, StudioState } from '@studio/shared/state';
 import { CaptureError, detectFfmpeg, ownerOf, WindowWatch } from './capture.ts';
 import { Chats } from './chats.ts';
+import { PhoneLink } from './phone.ts';
 import { ClaudeReports } from './claude.ts';
 import { configPath, describeError, detectKind, editConfig, loadConfig, ROOT, type Config } from './config.ts';
 import { Store } from './db.ts';
@@ -36,6 +37,7 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   const claude = new ClaudeReports({ dataDir, config: file, settings: opts.claudeSettings });
   const chats = new Chats(claude.sessions);
   chats.update();
+  const phone = new PhoneLink(path.join(ROOT, 'release/phone-link.exe'), path.join(dataDir, 'phone'), path.resolve(file));
   try { claude.refresh(); } catch (e) { console.error(`Claude Code reports: ${describeError(e)}`); }
   let ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
   const lock = new PinLock(() => cfg.pin);
@@ -95,6 +97,7 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
         const next = loadConfig(file);
         const newFfmpeg = next.ffmpegPath !== cfg.ffmpegPath;
         cfg = next; configError = null;
+        phone.set(cfg.phoneAccess);
         if (newFfmpeg) ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
         await syncProjects();
       } catch (e) { configError = `studio.config.json was not applied: ${describeError(e)}`; }
@@ -201,16 +204,23 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   });
 
   // Settings can point the studio at any folder, so they change only from this PC.
-  const local = (req: Request) => remoteAllowed(req.socket.remoteAddress, { ALLOW_LAN_BIND: false, remoteAccess: 'tailscale' }) && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
+  const local = (req: Request) => !req.headers['x-forwarded-for'] && remoteAllowed(req.socket.remoteAddress, { ALLOW_LAN_BIND: false, remoteAccess: 'tailscale' }) && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
   const mustBeLocal = (req: Request) => { if (!local(req)) throw new HttpError(403, 'Settings can only be changed on the PC running the studio.'); };
   app.get('/api/settings', (req, res) => {
-    const info: SettingsInfo = { file, editable: local(req), watchdogSeconds: cfg.watchdogSeconds, staleAfterSeconds: cfg.staleAfterSeconds, autoRecord: cfg.autoRecord, claude: { on: claude.on, file: claude.file }, remoteAccess: bound.lan ? cfg.remoteAccess : 'off', pin: cfg.pin !== '', projects: cfg.projects.map(({ id, name, kind, path: p }) => ({ id, name, kind, path: p })) };
+    const info: SettingsInfo = { file, editable: local(req), phone: phone.state(), watchdogSeconds: cfg.watchdogSeconds, staleAfterSeconds: cfg.staleAfterSeconds, autoRecord: cfg.autoRecord, claude: { on: claude.on, file: claude.file }, remoteAccess: bound.lan ? cfg.remoteAccess : 'off', pin: cfg.pin !== '', projects: cfg.projects.map(({ id, name, kind, path: p }) => ({ id, name, kind, path: p })) };
     res.json(info);
   });
   app.post('/api/settings', async (req, res) => {
     mustBeLocal(req);
     const b = z.object({ watchdogSeconds: z.number().min(10).max(86400), staleAfterSeconds: z.number().min(30).max(86400), autoRecord: z.boolean() }).partial().parse(req.body);
     editConfig(file, (raw) => Object.assign(raw, b));
+    await applyConfig();
+    res.json({ ok: true });
+  });
+  app.post('/api/settings/phone', async (req, res) => {
+    mustBeLocal(req);
+    const { on } = z.object({ on: z.boolean() }).parse(req.body);
+    editConfig(file, (raw) => { raw.phoneAccess = on; });
     await applyConfig();
     res.json({ ok: true });
   });
@@ -286,11 +296,12 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     get config() { return cfg; },
     listen: (port = bound.port) => new Promise<number>((resolve, reject) => {
       server.once('error', reject);
-      server.listen(port, bound.lan ? '0.0.0.0' : '127.0.0.1', () => { const a = server.address(); resolve(typeof a === 'object' && a ? a.port : bound.port); });
+      server.listen(port, bound.lan ? '0.0.0.0' : '127.0.0.1', () => { const a = server.address(); phone.set(cfg.phoneAccess); resolve(typeof a === 'object' && a ? a.port : bound.port); });
     }),
     async close() {
       clearInterval(ticker); clearInterval(ping);
       windows.close();
+      phone.close();
       if (reload) clearTimeout(reload);
       await cfgWatch.close();
       await Promise.all([...projects.values()].map((p) => p.close()));

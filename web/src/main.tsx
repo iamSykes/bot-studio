@@ -69,6 +69,14 @@ function App() {
   const run = useCallback(async (a: Promise<unknown>, done?: string) => { try { await a; if (done) toast(done); return true; } catch (e) { toast((e as Error).message); return false; } }, [toast]);
   const go = useCallback((v: View, t?: GoTarget) => { setSettings(false); setTarget(t ?? null); setFocus(!!t); setView(v); }, [setView]);
   const open = useCallback((id: string) => { setLog(null); setTarget(null); setSettings(false); setFocus(true); setProjectId(id); }, [setProjectId]);
+  // The Android app asks this when you go back: true means something was closed here.
+  useEffect(() => {
+    (window as { studioBack?: () => boolean }).studioBack = () => {
+      if (!log && !settings && !focus) return false;
+      if (log) setLog(null); else if (settings) setSettings(false); else setFocus(false);
+      return true;
+    };
+  }, [log, settings, focus]);
   useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(null), 5000); return () => clearTimeout(t); }, [note]);
   useEffect(() => desktop?.onGo((to) => { open(to.project); if (VIEWS.some((v) => v.id === to.view)) go(to.view as View); }), [open, go]);
   useEffect(() => {

@@ -1,6 +1,6 @@
 {
   "name": "bot-studio",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -19,7 +19,9 @@
     "test": "node --test \"server/test/*.test.ts\"",
     "demo": "node scripts/demo.ts",
     "package": "node scripts/package.mjs",
-    "release": "node scripts/release.mjs"
+    "release": "node scripts/release.mjs",
+    "android": "node scripts/android.mjs",
+    "phone-link": "cd phone-link && go test . && go build -trimpath -ldflags \"-s -w -H=windowsgui\" -o ../release/phone-link.exe ."
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

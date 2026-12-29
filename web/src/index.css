@@ -1,5 +1,8 @@
 @import 'tailwindcss';
 
+/* An open foldable or a small tablet: wider than a phone, narrower than the full layout. */
+@custom-variant fold (@media (width >= 600px) and (width < 1024px));
+
 @theme {
   --font-sans: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, 'SF Pro Text', system-ui, sans-serif;
   --font-mono: 'Cascadia Mono', ui-monospace, 'SF Mono', Consolas, monospace;
@@ -35,6 +38,9 @@
 /* Room for the Windows minimize, maximize and close buttons in the desktop app. */
 .window-end { padding-right: 8px; }
 .desktop .window-end { padding-right: calc(8px + 100vw - env(titlebar-area-width, calc(100vw - 140px))); }
+
+/* With an odd number of tiles in two columns, the last one takes the whole row. */
+@media (width >= 600px) and (width < 1024px) { .pairs > :last-child:nth-child(odd):not(:first-child) { grid-column: span 2; aspect-ratio: 32 / 9; } .pairs > :only-child { grid-column: span 2; } }
 
 .hatch { background: repeating-linear-gradient(135deg, rgb(237 237 237 / 0.34) 0 2px, transparent 2px 6px); }
 

@@ -32,7 +32,7 @@ function Stage() {
   const { project, run } = useShell();
   const { ffmpeg } = useStudio().studio!;
   const shot = project.screenshots[0], n = project.windows.length;
-  if (ffmpeg.available && n) return <div className={`grid auto-rows-[minmax(0,1fr)] gap-px bg-[#2a2a2c] lg:absolute lg:inset-0 ${n > 4 ? 'lg:grid-cols-3' : n > 1 ? 'lg:grid-cols-2' : ''}`}>{project.windows.map((w) => <Window key={w.id} win={w} />)}</div>;
+  if (ffmpeg.available && n) return <div className={`grid auto-rows-[minmax(0,1fr)] gap-px ${n > 1 ? 'pairs fold:grid-cols-2' : ''} bg-[#2a2a2c] lg:absolute lg:inset-0 ${n > 4 ? 'lg:grid-cols-3' : n > 1 ? 'lg:grid-cols-2' : ''}`}>{project.windows.map((w) => <Window key={w.id} win={w} />)}</div>;
   return (
     <>
       {shot && <img src={mediaUrl(project, shot.path, shot.mtime)} alt="Newest picture from this project" className="absolute inset-0 size-full object-contain" />}

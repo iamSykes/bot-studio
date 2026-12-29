@@ -22,6 +22,7 @@ const ConfigFile = z.object({
   port: z.number().int().min(0).max(65535).default(4780),
   ALLOW_LAN_BIND: z.boolean().default(false),
   remoteAccess: z.enum(['tailscale', 'lan']).default('tailscale'),
+  phoneAccess: z.boolean().default(false),
   pin: z.string().regex(/^(\d{4,12})?$/, 'must be 4 to 12 digits, or empty').default(''),
   watchdogSeconds: z.number().positive().default(300),
   staleAfterSeconds: z.number().positive().default(600),
@@ -34,7 +35,7 @@ const ConfigFile = z.object({
 export type ProjectConfig = z.infer<typeof Project>;
 export type Config = z.infer<typeof ConfigFile>;
 
-export type Settings = Partial<Pick<Config, 'watchdogSeconds' | 'staleAfterSeconds' | 'autoRecord'>>;
+export type Settings = Partial<Pick<Config, 'watchdogSeconds' | 'staleAfterSeconds' | 'autoRecord' | 'phoneAccess'>>;
 
 /** Edits the file on disk, keeping everything the change does not touch. */
 export function editConfig(file: string, change: (raw: { projects: { id: string; name: string; path: string; kind?: string }[] } & Settings) => void) {

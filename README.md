@@ -63,11 +63,15 @@ It raises the version, runs the tests, builds the installer and publishes it.
 
 ## From your phone
 
-1. Install Tailscale on both devices.
-2. Set `"ALLOW_LAN_BIND": true` and a `"pin"` in the settings file, then restart.
-3. Open `http://YOUR-PC-NAME:4780`.
+Works from anywhere, for devices signed in to your own Tailscale account and nobody else.
 
-Only Tailscale devices can connect. `"remoteAccess": "lan"` also allows your home network. Settings can only be changed on the PC.
+1. On the PC, turn on Settings > Phone and sign in to Tailscale once. No administrator rights are needed, and no port is opened.
+2. On the phone, install Tailscale from the Play Store and sign in with the same account.
+3. Install `Bot-Studio.apk` and enter the address from Settings. Any browser on the phone works too.
+
+`phone-link/` holds the program behind the switch. It appears in Tailscale as a device named `bot-studio` that offers only this dashboard. The PC has to be on, with Bot Studio running. Settings can only be changed on the PC.
+
+Without that program, `"ALLOW_LAN_BIND": true` and a `"pin"` in the settings file let devices connect directly: Tailscale devices, or with `"remoteAccess": "lan"` your home network too.
 
 ## Work on it
 
@@ -78,6 +82,8 @@ Needs Node.js 22.18 or newer. `npm install`, then:
 | `npm run demo` | Sample bots at http://localhost:4790 |
 | `npm run dev` | The app in a browser, reloading as you edit |
 | `npm test`, `npm run typecheck` | Checks |
+| `npm run phone-link` | Builds `release/phone-link.exe`. Needs Go |
+| `npm run android` | Builds `release/Bot-Studio.apk`. Needs the Android SDK. The signing key is in `~/.bot-studio`: keep it, updates need it |
 | `npm run package` | Builds `release/Bot-Studio-Setup.exe` |
 
 Any design change follows [docs/DESIGN_PROMPT.md](docs/DESIGN_PROMPT.md).

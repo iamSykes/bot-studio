@@ -85,7 +85,7 @@ export function Wall({ compact = false, onOpen }: { compact?: boolean; onOpen: (
   ];
   const both = windows.length > 0 && side.length > 0;
   const cols = (n: number) => (n < 2 ? '' : compact || n < 5 ? 'lg:grid-cols-2' : n < 10 ? 'lg:grid-cols-3' : 'lg:grid-cols-4');
-  const grid = (tiles: ReactNode[], columns: string) => <div className={`grid min-h-0 min-w-0 gap-px overflow-auto auto-rows-[minmax(11rem,1fr)] max-lg:auto-rows-auto ${columns}`}>{tiles}</div>;
+  const grid = (tiles: ReactNode[], columns: string) => <div className={`grid min-h-0 min-w-0 gap-px overflow-auto auto-rows-[minmax(11rem,1fr)] max-lg:auto-rows-auto pairs fold:grid-cols-2 ${columns}`}>{tiles}</div>;
   return (
     <div className="flex min-h-0 flex-col lg:h-full">
       {!ffmpeg.available && <p className="shrink-0 border-b px-4 py-2 text-soft">Live windows need ffmpeg. Run <Code>winget install Gyan.FFmpeg</Code>, then restart.</p>}
