@@ -20,6 +20,6 @@ const tag = `v${pkg.version}`;
 if (taken(tag)) { console.error(`${tag} is already published. Set a higher version in package.json.`); process.exit(1); }
 must('node', '--test', 'server/test/*.test.ts');
 must('node', 'scripts/package.mjs');
-if (run('git', ['status', '--porcelain'], true).stdout.trim()) must('git', 'commit', '-am', `Version ${pkg.version}`);
+if (run('git', ['status', '--porcelain'], true).stdout.trim()) must('git', 'commit', '-qam', `Version ${pkg.version}`);
 must('git', 'push', 'origin', 'HEAD');
 must('gh', 'release', 'create', tag, 'release/Bot-Studio-Setup.exe', '-R', pkg.updates, '--target', run('git', ['rev-parse', 'HEAD'], true).stdout.trim(), '--title', `Bot Studio ${pkg.version}`, '--notes', notes);
