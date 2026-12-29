@@ -4,7 +4,7 @@ import { desktop, useUpdate, type Prefs } from '../desktop';
 import { api } from '../store';
 import { Button, Code, Switch } from '../ui';
 
-const Group = ({ title, children }: { title: string; children: ReactNode }) => <section className="border-t py-6 first:border-0 lg:grid lg:grid-cols-[160px_minmax(0,1fr)] lg:gap-8"><h2 className="mb-2">{title}</h2><div className="grid gap-4">{children}</div></section>;
+const Group = ({ title, children }: { title: string; children: ReactNode }) => <section className="border-t py-6 first:border-0 lg:grid lg:grid-cols-[160px_minmax(0,1fr)] lg:gap-8"><h2 className="mb-2">{title}</h2><div className="grid grid-cols-[minmax(0,1fr)] gap-4">{children}</div></section>;
 const Line = ({ label, note, children }: { label: string; note?: ReactNode; children?: ReactNode }) => <div className="flex min-h-8 items-center justify-between gap-6"><div className="min-w-0"><p>{label}</p>{note && <p className="text-[13px] text-faint">{note}</p>}</div>{children}</div>;
 
 function Minutes({ label, value, disabled, onSave }: { label: string; value: number; disabled: boolean; onSave: (seconds: number) => void }) {
@@ -37,7 +37,7 @@ export function Settings({ run }: { run: (a: Promise<unknown>, done?: string) =>
       {off && <p className="mt-4 text-soft">Settings can only be changed on the PC that runs Bot Studio</p>}
       <Group title="Projects">
         {info.projects.length === 0 && <p className="text-soft">Connect the folder of a game, mod or animation to start</p>}
-        <ul className="grid gap-3 empty:hidden">{info.projects.map((p) => (
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-3 empty:hidden">{info.projects.map((p) => (
           <li key={p.id} className="flex items-center justify-between gap-4"><div className="min-w-0"><p className="truncate">{p.name}</p><p className="truncate text-[13px] text-faint" title={p.path}>{p.path}</p></div>
             {removing === p.id ? <span className="flex gap-1"><Button variant="quiet" onClick={() => setRemoving(null)}>Keep</Button><Button variant="danger" onClick={async () => { await run(api(`/api/settings/projects/${encodeURIComponent(p.id)}/remove`, {}), `${p.name} disconnected`); setRemoving(null); load(); }}>Disconnect</Button></span> : <Button variant="quiet" disabled={off} onClick={() => setRemoving(p.id)}>Disconnect</Button>}
           </li>
