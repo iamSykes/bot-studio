@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { WebSocket } from 'ws';
+import { Approval, Control, Finding, Heartbeat, ID_PATTERN, Review, Run } from '@studio/shared/protocol';
+import type { GitInfo, ProjectState, ServerMessage, SettingsInfo, StudioAlert } from '@studio/shared/state';
+import { newer } from '../../desktop/updater.ts';
+import { createStudio } from '../src/app.ts';
+import { listWindows, JpegSplitter } from '../src/capture.ts';
+import { ROOT } from '../src/config.ts';
+import { remoteAllowed } from '../src/security.ts';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-test-'));
+const proj = path.join(tmp, 'game'), studioDir = path.join(proj, '.studio'), cfgFile = path.join(tmp, 'studio.config.json');
+const baseCfg = { port: 0, watchdogSeconds: 2, staleAfterSeconds: 120, projects: [{ id: 'game', name: 'Game', path: './game' }] };
+const alerts: StudioAlert[] = [];
+let studio: Awaited<ReturnType<typeof createStudio>>, base = '';
+const now = (s = 0) => new Date(Date.now() + s * 1000).toISOString();
+const put = (rel: string, data: unknown) => fs.writeFileSync(path.join(studioDir, rel), typeof data === 'string' ? data : JSON.stringify(data));
+const state = () => studio.projects.get('game')!.state();
+async function until<T>(what: string, f: () => T | undefined | false | null, ms = 8000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) { const v = f(); if (v) return v; if (Date.now() > end) assert.fail(`timed out: ${what}`); await new Promise((r) => setTimeout(r, 30)); }
+}
+const post = (p: string, body: unknown, headers = {}) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+/** fetch() will not send a forged Host header, so use http directly. */
+const rawGet = (p: string, headers: Record<string, string>) => new Promise<number>((res, rej) => http.get(base + p, { headers }, (r) => { r.resume(); res(r.statusCode!); }).on('error', rej));
+const review = { protocol: 1, task_id: 'look', revision: 1, bot_id: 'art', kind: 'general', title: 'Look', submitted_at: now() };
+
+before(async () => {
+  fs.mkdirSync(proj);
+  fs.writeFileSync(path.join(proj, 'brief.md'), '# Brief');
+  fs.writeFileSync(path.join(proj, 'secret.txt'), 'no');
+  fs.writeFileSync(path.join(tmp, 'outside.png'), 'x');
+  fs.writeFileSync(cfgFile, JSON.stringify(baseCfg));
+  studio = await createStudio({ configFile: cfgFile, dataDir: path.join(tmp, 'data'), onAlert: (a) => alerts.push(a) });
+  base = `http://127.0.0.1:${await studio.listen()}`;
+});
+after(async () => { await studio.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+
+test('every example in BOT_PROTOCOL.md matches the schemas', () => {
+  const schemas = { heartbeat: Heartbeat, run: Run, finding: Finding, review: Review, approval: Approval, control: Control };
+  const seen = new Set<string>();
+  for (const [, kind, body] of fs.readFileSync(path.join(ROOT, 'BOT_PROTOCOL.md'), 'utf8').matchAll(/```json (\w+)\r?\n([\s\S]*?)```/g)) {
+    schemas[kind as keyof typeof schemas].parse(JSON.parse(body!)); seen.add(kind!);
+  }
+  assert.deepEqual([...seen].sort(), Object.keys(schemas).sort());
+  for (const bad of ['../x', 'a/b', 'CON', 'nul.json', '.hidden', '']) assert.ok(!ID_PATTERN.test(bad), bad);
+});
+
+test('heartbeats and logs reach the dashboard live', async () => {
+  const ws = new WebSocket(base.replace('http', 'ws') + '/ws');
+  const got: ServerMessage[] = [];
+  ws.on('message', (d) => got.push(JSON.parse(String(d))));
+  await until('snapshot', () => got[0]?.type === 'snapshot');
+  // PowerShell writes a byte order mark; it must not break anything.
+  put('heartbeats/qa.json', '\ufeff' + JSON.stringify({ protocol: 1, bot_id: 'qa', role: 'qa', name: 'QA', status: 'running', task: 'x', updated_at: now(-500) }));
+  const p = await until<ProjectState>('project message', () => got.flatMap((m) => (m.type === 'project' && m.project.bots.length ? [m.project] : []))[0]);
+  assert.equal(p.bots[0]!.stale, true);
+  put('logs/qa.log', 'one\ntwo\npart');
+  await until('log', () => got.some((m) => m.type === 'log' && m.lines.length === 2));
+  fs.appendFileSync(path.join(studioDir, 'logs/qa.log'), 'ial\n');
+  const last = await until('partial line joined', () => got.flatMap((m) => (m.type === 'log' ? m.lines : [])).find((l) => l.n === 3));
+  assert.equal(last.text, 'partial');
+  const jump = await (await fetch(`${base}/api/projects/game/logs/qa?match=two`)).json() as { focus: number };
+  assert.equal(jump.focus, 2);
+  ws.close();
+});
+
+test('broken files are reported, then cleared when fixed', async () => {
+  put('runs/bad.json', '{"protocol": 1');
+  await until('issue shown', () => state().issues.some((i) => i.file === 'runs/bad.json'));
+  put('runs/bad.json', { protocol: 1, run_id: 'bad', bot_id: 'qa', kind: 'balance', title: 'T', status: 'passed', started_at: now(-3), ended_at: now() });
+  await until('issue cleared', () => !state().issues.length && state().runs.some((r) => r.run_id === 'bad'));
+});
+
+test('watchdog flags a run over the limit', async () => {
+  put('runs/slow.json', { protocol: 1, run_id: 'slow', bot_id: 'qa', kind: 'render_shot', title: 'Slow', status: 'running', started_at: now() });
+  await until('run seen', () => state().runs.some((r) => r.run_id === 'slow' && !r.overdue));
+  await until('overdue', () => state().runs.some((r) => r.run_id === 'slow' && r.overdue));
+  // The log entry comes from a once-a-second check, so it can trail the flag slightly.
+  let logged = false;
+  for (let i = 0; i < 30 && !logged; i++) {
+    const h = await (await fetch(`${base}/api/projects/game/history`)).json() as { events: { type: string }[] };
+    logged = h.events.some((e) => e.type === 'watchdog');
+    if (!logged) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(logged);
+});
+
+test('a decision writes the approval file, and an outdated one is refused', async () => {
+  put('reviews/look.json', review);
+  await until('review', () => state().reviews.length);
+  const url = '/api/projects/game/reviews/look/decision';
+  assert.equal((await post(url, { decision: 'changes_requested', revision: 1, comment: ' ' })).status, 400);
+  assert.equal((await post(url, { decision: 'paused', revision: 1 })).status, 200);
+  assert.equal(state().reviews[0]!.pending, true);
+  assert.equal(Control.parse(JSON.parse(fs.readFileSync(path.join(studioDir, 'control/art.json'), 'utf8'))).action, 'pause');
+  assert.equal((await post(url, { decision: 'approved', revision: 1, comment: 'good' })).status, 200);
+  const a = Approval.parse(JSON.parse(fs.readFileSync(path.join(studioDir, 'approvals/look.json'), 'utf8')));
+  assert.deepEqual([a.decision, a.revision, a.comment], ['approved', 1, 'good']);
+  assert.equal(Control.parse(JSON.parse(fs.readFileSync(path.join(studioDir, 'control/art.json'), 'utf8'))).action, 'resume');
+  assert.equal(state().reviews[0]!.pending, false);
+  put('reviews/look.json', { ...review, revision: 2 });
+  await until('revision 2 pending', () => state().reviews[0]!.revision === 2 && state().reviews[0]!.pending);
+  assert.equal((await post(url, { decision: 'approved', revision: 1 })).status, 409);
+  const h = await (await fetch(`${base}/api/projects/game/history`)).json() as { decisions: unknown[] };
+  assert.equal(h.decisions.length, 2);
+});
+
+test('files outside the project and unlisted files are not served', async () => {
+  const get = async (p: string) => (await fetch(`${base}/api/projects/game/${p}`)).status;
+  assert.equal(await get('artifact?path=brief.md'), 200);
+  assert.equal(await get('artifact?path=secret.txt'), 404);
+  assert.equal(await get(`media?path=${encodeURIComponent('../outside.png')}`), 404);
+  assert.equal(await get(`media?path=${encodeURIComponent(path.join(tmp, 'outside.png'))}`), 404);
+  assert.equal(await get('media?path=secret.txt'), 404);
+});
+
+test('other websites cannot reach the studio', async () => {
+  const url = '/api/projects/game/bots/qa/control';
+  assert.equal((await post(url, { action: 'pause' }, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal(await rawGet('/api/state', { Host: 'evil.example' }), 403);
+  assert.equal(await rawGet('/api/state', { 'Sec-Fetch-Site': 'cross-site' }), 403);
+  assert.equal(await rawGet('/api/state', { Host: 'my-pc.tail1234.ts.net' }), 200);
+  const ws = new WebSocket(base.replace('http', 'ws') + '/ws', { origin: 'https://evil.example' });
+  await assert.rejects(new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); }));
+});
+
+test('remote addresses are limited to Tailscale unless LAN is chosen', () => {
+  const off = { ALLOW_LAN_BIND: false, remoteAccess: 'tailscale' } as const, ts = { ...off, ALLOW_LAN_BIND: true }, lan = { ...ts, remoteAccess: 'lan' } as const;
+  assert.ok(remoteAllowed('::ffff:127.0.0.1', off) && !remoteAllowed('100.100.1.1', off));
+  assert.ok(remoteAllowed('::ffff:100.100.1.1', ts) && !remoteAllowed('192.168.1.5', ts));
+  assert.ok(remoteAllowed('192.168.1.5', lan) && !remoteAllowed('8.8.8.8', lan));
+});
+
+test('config edits apply live, mistakes are reported, and the PIN locks everything', async () => {
+  fs.writeFileSync(cfgFile, '{ nope');
+  await until('config error', () => studio.config.pin === '');
+  await new Promise((r) => setTimeout(r, 600));
+  const s = await (await fetch(`${base}/api/state`)).json() as { state: { config_error: string | null; projects: unknown[] } };
+  assert.ok(s.state.config_error); assert.equal(s.state.projects.length, 1);
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...baseCfg, pin: '4321' }));
+  await until('pin applied', () => studio.config.pin === '4321');
+  assert.equal((await fetch(`${base}/api/state`)).status, 401);
+  assert.equal((await post('/api/login', { pin: '0000' })).status, 401);
+  const ok = await post('/api/login', { pin: '4321' });
+  const cookie = ok.headers.get('set-cookie')!;
+  assert.match(cookie, /HttpOnly.*SameSite=Strict/i);
+  assert.equal((await fetch(`${base}/api/state`, { headers: { cookie: cookie.split(';')[0]! } })).status, 200);
+  for (let i = 0; i < 5; i++) await post('/api/login', { pin: '1111' });
+  assert.equal((await post('/api/login', { pin: '4321' })).status, 401, 'locked out after repeated misses');
+  fs.writeFileSync(cfgFile, JSON.stringify(baseCfg));
+  await until('pin removed', () => studio.config.pin === '');
+});
+
+test('the bot helper reports work, asks for approval and reads the decision', async () => {
+  const bot = (...a: string[]) => spawnSync(process.execPath, [path.join(studioDir, 'studio.mjs'), ...a], { cwd: proj, encoding: 'utf8' });
+  const ok = (...a: string[]) => { const r = bot(...a); assert.equal(r.status, 0, r.stderr + r.stdout); return r.stdout; };
+  ok('status', 'helper', 'running', 'Checking the gate', '--role', 'qa', '--name', 'Helper');
+  await until('first status', () => state().bots.some((b) => b.bot_id === 'helper' && b.status === 'running'));
+  ok('log', 'helper', 'INFO started');
+  ok('run-start', 'helper', 'h-1', 'balance', 'Gate test');
+  ok('finding', 'h-1', 'critical', 'exploit', 'Gate opens without a key', '--detail', 'Jump twice');
+  ok('run-end', 'h-1', 'failed', 'Gate is broken');
+  ok('review', 'helper', 'gate', 'New gate');
+  const r = await until('review', () => state().reviews.find((x) => x.task_id === 'gate'));
+  const f = await until('finding', () => state().findings.find((x) => x.run_id === 'h-1'));
+  assert.equal(f.title, 'Gate opens without a key');
+  assert.equal(state().issues.length, 0);
+  await until('alerts', () => alerts.some((a) => a.kind === 'review' && /New gate/.test(a.title)) && alerts.some((a) => a.kind === 'critical'));
+  assert.equal(bot('wait', 'gate', '--minutes', '0').status, 2, 'no decision must never look like a yes');
+  assert.equal((await post('/api/projects/game/reviews/gate/decision', { decision: 'approved', revision: r.revision, comment: '' })).status, 200);
+  assert.equal(JSON.parse(ok('wait', 'gate')).decision, 'approved');
+  assert.notEqual(bot('review', 'helper', 'x', 'X', '--video', '../outside.png').status, 0);
+  assert.notEqual(bot('status', '../evil', 'running', 'x').status, 0);
+  const lane = (await until('lane', () => state().bots.find((b) => b.bot_id === 'helper' && b.lane.length > 1))).lane.map((s) => s.status);
+  assert.equal(lane.at(-1), 'waiting_approval');
+});
+
+test('settings connect and disconnect a folder without touching it, only from this PC', async () => {
+  const dir = path.join(tmp, 'My Mod');
+  fs.mkdirSync(path.join(dir, 'shots/day'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'gradle.properties'), '');
+  fs.writeFileSync(path.join(dir, 'shots/day/a.png'), 'x');
+  const get = async () => (await fetch(`${base}/api/settings`)).json() as Promise<SettingsInfo>;
+  assert.equal((await post('/api/settings/projects', { path: dir })).status, 200);
+  assert.equal((await post('/api/settings/projects', { path: dir })).status, 409);
+  assert.equal((await post('/api/settings/projects', { path: path.join(tmp, 'nope') })).status, 400);
+  const p = (await get()).projects.find((x) => x.name === 'My Mod')!;
+  assert.deepEqual([p.id, p.kind], ['my-mod', 'minecraft']);
+  await until('pictures', () => studio.projects.get('my-mod')?.state().screenshots.some((s) => s.path === 'shots/day/a.png'));
+  assert.equal(await (await fetch(`${base}/api/projects/my-mod/git`)).json(), null);
+  const viaName = await new Promise<number>((res) => { const r = http.request(`${base}/api/settings`, { method: 'POST', headers: { host: 'my-pc.tail1.ts.net', 'content-type': 'application/json' } }, (x) => { x.resume(); res(x.statusCode!); }); r.end('{"autoRecord":false}'); });
+  assert.equal(viaName, 403);
+  assert.equal((await post('/api/settings', { autoRecord: false })).status, 200);
+  assert.equal((await get()).autoRecord, false);
+  assert.equal((await post('/api/settings/projects/my-mod/remove', {})).status, 200);
+  assert.ok(!studio.projects.has('my-mod'));
+  assert.ok(fs.existsSync(path.join(dir, 'gradle.properties')));
+  await post('/api/settings', { autoRecord: true });
+});
+
+test('git shows commits and changes', async () => {
+  const git = (...a: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-C', proj, ...a]).status, 0, a.join(' '));
+  git('init', '-q'); git('add', 'brief.md'); git('commit', '-qm', 'First');
+  fs.writeFileSync(path.join(proj, 'brief.md'), '# Changed');
+  const info = await (await fetch(`${base}/api/projects/game/git`)).json() as GitInfo;
+  assert.equal(info.commits[0]!.subject, 'First');
+  assert.match(info.diff, /\+# Changed/);
+  assert.ok(!info.changed.some((c) => c.includes('.studio')), '.studio stays out of git');
+});
+
+test('only a higher version counts as an update', () => {
+  assert.deepEqual([newer('2.0.1', '2.0.0'), newer('2.0.10', '2.0.9'), newer('3.0.0', '2.9.9'), newer('2.0.0', '2.0.0'), newer('1.9.9', '2.0.0')], [true, true, true, false, false]);
+});
+
+test('JPEG frames are rebuilt from any chunk boundary', () => {
+  const jpg = (n: number) => Buffer.from([0xff, 0xd8, 0xff, n, n, 0xff, 0xd9]);
+  const all = Buffer.concat([jpg(1), jpg(2), jpg(3)]);
+  for (let size = 1; size <= all.length; size++) {
+    const s = new JpegSplitter(), out: Buffer[] = [];
+    for (let i = 0; i < all.length; i += size) out.push(...s.push(all.subarray(i, i + size)));
+    assert.deepEqual(out, [jpg(1), jpg(2), jpg(3)]);
+  }
+});
+
+const hasPlayer = process.platform === 'win32' && spawnSync('ffplay', ['-version']).status === 0;
+test('a real window is streamed, and a test run records a clip by itself', { skip: !hasPlayer && 'needs Windows with ffplay' }, async () => {
+  const title = `StudioTest${process.pid}`;
+  const player = spawn('ffplay', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30', '-window_title', title, '-t', '60', '-autoexit'], { stdio: 'ignore' });
+  try {
+    let hwnd = '';
+    for (let i = 0; i < 15 && !hwnd; i++) { hwnd = (await listWindows()).find((w) => w.title === title)?.hwnd ?? ''; if (!hwnd) await new Promise((r) => setTimeout(r, 300)); }
+    assert.ok(hwnd, 'test window listed');
+    assert.equal((await post('/api/projects/game/capture', { hwnd })).status, 200);
+    const abort = new AbortController();
+    const res = await fetch(`${base}/api/projects/game/stream`, { signal: abort.signal });
+    let frames = 0;
+    const split = new JpegSplitter();
+    for await (const chunk of res.body!) { frames += split.push(Buffer.from(chunk)).length; if (frames >= 10) break; }
+    abort.abort();
+    assert.ok(frames >= 10);
+    const run = { protocol: 1, run_id: 'auto', bot_id: 'qa', kind: 'qa', title: 'Auto', status: 'running', started_at: now() };
+    put('runs/auto.json', run);
+    await until('recording', () => state().capture.recording?.auto);
+    await new Promise((r) => setTimeout(r, 3000));
+    put('runs/auto.json', { ...run, status: 'passed', ended_at: now() });
+    const clip = await until('clip saved', () => state().clips.find((c) => c.run_id === 'auto' && c.has_times), 15000);
+    const secs = (Date.parse(clip.ended_at) - Date.parse(clip.started_at)) / 1000;
+    assert.ok(secs > 1.5 && secs < 6, `clip is ${secs}s`);
+    const part = await fetch(`${base}/api/projects/game/media?path=${encodeURIComponent(clip.path)}`, { headers: { Range: 'bytes=0-99' } });
+    assert.equal(part.status, 206);
+  } finally { player.kill(); }
+});

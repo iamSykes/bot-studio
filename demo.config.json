@@ -1,0 +1,31 @@
+{
+  "port": 4790,
+  "ALLOW_LAN_BIND": false,
+  "remoteAccess": "tailscale",
+  "pin": "",
+  "watchdogSeconds": 300,
+  "staleAfterSeconds": 120,
+  "autoRecord": true,
+  "maxClipSeconds": 1800,
+  "ffmpegPath": "",
+  "projects": [
+    {
+      "id": "roblox-dungeon",
+      "name": "Roblox Dungeon",
+      "kind": "roblox",
+      "path": "./demo-workspaces/roblox-dungeon"
+    },
+    {
+      "id": "fabric-modpack",
+      "name": "Fabric 1.21 Modpack",
+      "kind": "minecraft",
+      "path": "./demo-workspaces/fabric-modpack"
+    },
+    {
+      "id": "vertical-animation",
+      "name": "Vertical Animation",
+      "kind": "blender",
+      "path": "./demo-workspaces/vertical-animation"
+    }
+  ]
+}

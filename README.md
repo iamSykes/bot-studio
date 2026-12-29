@@ -1,0 +1,77 @@
+# Bot Studio
+
+Watch your bots, their game tests, and the work that needs your approval. Everything stays on your PC.
+
+## Install
+
+Run `Bot-Studio-Setup.exe`. It installs for your Windows user only and adds a desktop shortcut. Windows may warn that the publisher is unknown, because the installer is not signed.
+
+Live view and recording need ffmpeg: `winget install Gyan.FFmpeg`
+
+## Connect a project
+
+Open **Settings**, then **Connect a folder**. Bot Studio adds a `.studio/` folder to the project, which keeps itself out of Git. Disconnecting never deletes anything.
+
+Bots appear once they report. Give them this rule, for example in the project's `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`:
+
+> Report your work to Bot Studio. Read .studio/BOT_PROTOCOL.md and use the .studio/studio.mjs commands in it.
+
+## Views
+
+| Key | View | Shows |
+|---|---|---|
+| 1 | Overview | Every bot as a track on a timeline, then pictures, activity and commits |
+| 2 | Theater | One game window live, recordings, and what testers found |
+| 3 | Review | Before and after pictures, playblasts and questions waiting for you |
+| 4 | Files | Two files, pictures or uncommitted changes side by side |
+
+**Split** keeps the live window beside any view. Esc closes the log and Settings.
+
+If a live window is black, choose another method next to it. **Window** follows one window, even behind others. **Screen area** records that part of the screen, with anything on top of it. **Classic** works with old versions of ffmpeg.
+
+## Updates
+
+The app checks GitHub a few seconds after it starts and every 4 hours, downloads a new version, and shows **Restart to update**. The repository is private, so it uses the GitHub CLI signed in to an account that can see it (`gh auth login`).
+
+To publish a new version, commit your changes, then:
+
+```
+npm run release -- "What changed"
+```
+
+It raises the version, runs the tests, builds the installer and publishes it.
+
+## Settings file
+
+`%APPDATA%\Bot Studio\studio.config.json`. Changes apply at once, except the port and remote access, which need a restart.
+
+| Setting | Meaning |
+|---|---|
+| `watchdogSeconds` | Warn when a run takes longer (300). Can also be set per project |
+| `staleAfterSeconds` | Show "No signal" after this much silence (600) |
+| `autoRecord` | Record QA and exploit runs while a window is chosen |
+| `maxClipSeconds` | Longest clip (1800) |
+| `ffmpegPath` | Full path to ffmpeg.exe, if it is not on PATH |
+| `artifacts` | Per project: files shown in Files |
+| `screenshots` | Per project: picture folders (`shots`, `screenshots`) |
+
+## From your phone
+
+1. Install Tailscale on both devices.
+2. Set `"ALLOW_LAN_BIND": true` and a `"pin"` in the settings file, then restart.
+3. Open `http://YOUR-PC-NAME:4780`.
+
+Only Tailscale devices can connect. `"remoteAccess": "lan"` also allows your home network. Settings can only be changed on the PC.
+
+## Work on it
+
+Needs Node.js 22.18 or newer. `npm install`, then:
+
+| Command | Does |
+|---|---|
+| `npm run demo` | Sample bots at http://localhost:4790 |
+| `npm run dev` | The app in a browser, reloading as you edit |
+| `npm test`, `npm run typecheck` | Checks |
+| `npm run package` | Builds `release/Bot-Studio-Setup.exe` |
+
+Any design change follows [docs/DESIGN_PROMPT.md](docs/DESIGN_PROMPT.md).

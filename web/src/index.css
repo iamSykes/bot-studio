@@ -1,0 +1,53 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, 'SF Pro Text', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', ui-monospace, 'SF Mono', Consolas, monospace;
+  --color-rail: #0f0f10;
+  --color-page: #151516;
+  --color-raised: #242426;
+  --color-hover: #1d1d1f;
+  --color-well: #0b0b0c;
+  --color-hair: rgb(237 237 237 / 0.09);
+  --color-fg: #ededed;
+  --color-soft: #ababb0;
+  --color-faint: #8c8c92;
+  --color-need: #f2b33d;
+  --color-bad: #f0716a;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  * { border-color: var(--color-hair); scrollbar-width: thin; scrollbar-color: #4a4a4e transparent; }
+  html { background: var(--color-page); color: var(--color-fg); font-family: var(--font-sans); font-size: 14px; line-height: 20px; }
+  body, #root { height: 100dvh; overflow: hidden; }
+  h1, h2, h3 { font-weight: 500; }
+  ::selection { background: rgb(242 179 61 / 0.32); }
+  :focus-visible { outline: 2px solid var(--color-fg); outline-offset: -2px; border-radius: 6px; }
+  button:not(:disabled), select, summary, [role='switch'] { cursor: default; }
+  time, .num { font-variant-numeric: tabular-nums; }
+  option, optgroup { background: var(--color-raised); color: var(--color-fg); }
+  svg.lucide { width: 16px; height: 16px; stroke-width: 1.5; flex-shrink: 0; }
+}
+
+.drag { -webkit-app-region: drag; }
+.drag button, .drag select, .drag input, .drag a { -webkit-app-region: no-drag; }
+/* Room for the Windows minimize, maximize and close buttons in the desktop app. */
+.window-end { padding-right: 8px; }
+.desktop .window-end { padding-right: calc(8px + 100vw - env(titlebar-area-width, calc(100vw - 140px))); }
+
+.hatch { background: repeating-linear-gradient(135deg, rgb(237 237 237 / 0.34) 0 2px, transparent 2px 6px); }
+
+.hljs-attr, .hljs-section, .hljs-keyword, .hljs-title { color: var(--color-fg); font-weight: 600; }
+.hljs-string, .hljs-code { color: #c9c2ae; }
+.hljs-number, .hljs-literal, .hljs-bullet { color: #dcb978; }
+.hljs-comment, .hljs-quote, .hljs-meta { color: var(--color-faint); }
+.hljs-addition { color: #a9cfae; background: rgb(120 190 130 / 0.1); }
+.hljs-deletion { color: #eba39e; background: rgb(240 113 106 / 0.1); }
+.hljs-strong { font-weight: 600; }
+
+@keyframes enter { from { transform: translateY(8px); opacity: 0; } }
+.enter { animation: enter 200ms var(--ease-out); }
+@keyframes lamp { 50% { opacity: 0.35; } }
+.lamp { animation: lamp 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }

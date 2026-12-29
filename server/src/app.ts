@@ -1,0 +1,283 @@
+import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+import http from 'node:http';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { watch } from 'chokidar';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { z } from 'zod';
+import { DECISIONS } from '@studio/shared/protocol';
+import type { GitInfo, SettingsInfo, StudioAlert, ServerMessage, StudioState } from '@studio/shared/state';
+import { CaptureError, detectFfmpeg, listWindows } from './capture.ts';
+import { configPath, describeError, detectKind, editConfig, loadConfig, ROOT, type Config } from './config.ts';
+import { Store } from './db.ts';
+import { readText, resolveInside } from './files.ts';
+import { logExcerpt } from './logs.ts';
+import { DecisionError, IMAGE, Project, VIDEO } from './project.ts';
+import { PinLock, remoteAllowed, sameSite } from './security.ts';
+
+const run = promisify(execFile);
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+export async function createStudio(opts: { configFile?: string; dataDir?: string; onAlert?: (a: StudioAlert) => void } = {}) {
+  const file = opts.configFile ?? configPath();
+  let cfg: Config = loadConfig(file);
+  let configError: string | null = null;
+  const bound = { lan: cfg.ALLOW_LAN_BIND, port: cfg.port }; // changing these needs a restart
+  const store = new Store(path.join(opts.dataDir ?? process.env.STUDIO_DATA_DIR ?? path.join(ROOT, 'data'), 'studio.db'));
+  let ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
+  const lock = new PinLock(() => cfg.pin);
+  const projects = new Map<string, Project>();
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+
+  const globals = (): Omit<StudioState, 'projects'> => ({
+    ffmpeg: { available: ffmpeg.available, version: ffmpeg.version, methods: ffmpeg.methods },
+    auto_record: cfg.autoRecord,
+    config_error: configError,
+    lan: { enabled: bound.lan, pin: cfg.pin !== '' },
+  });
+  const snapshot = (): ServerMessage => ({
+    type: 'snapshot',
+    state: { ...globals(), projects: [...projects.values()].map((p) => p.state()) },
+    logs: Object.fromEntries([...projects.values()].map((p) => [p.cfg.id, Object.fromEntries([...p.logs].map(([b, l]) => [b, l.lines.slice(-400)]))])),
+  });
+  const broadcast = (m: ServerMessage) => {
+    if (!wss.clients.size) return;
+    const text = JSON.stringify(m);
+    for (const c of wss.clients) {
+      if (c.bufferedAmount > 8 << 20) c.terminate(); // it reconnects and gets a fresh snapshot
+      else if (c.readyState === c.OPEN) c.send(text);
+    }
+  };
+
+  const hooks = {
+    config: () => cfg, ffmpeg: () => ffmpeg, store,
+    changed: (p: Project) => { if (projects.get(p.cfg.id) === p) broadcast({ type: 'project', project: p.state() }); },
+    log: (p: Project, bot: string, lines: { n: number; text: string }[], reset: boolean) => broadcast({ type: 'log', project: p.cfg.id, bot, lines, reset }),
+    alert: (a: StudioAlert) => opts.onAlert?.(a),
+  };
+  async function syncProjects() {
+    const old = new Map(projects);
+    projects.clear();
+    const opening: Promise<void>[] = [];
+    for (const pc of cfg.projects) {
+      const same = old.get(pc.id);
+      if (same && JSON.stringify(same.cfg) === JSON.stringify(pc)) { projects.set(pc.id, same); old.delete(pc.id); continue; }
+      const p = new Project(pc, hooks);
+      projects.set(pc.id, p);
+      opening.push(p.open().catch((e) => console.error(`[${pc.id}] ${describeError(e)}`)));
+    }
+    await Promise.all([...opening, ...[...old.values()].map((p) => p.close())]);
+  }
+  await syncProjects();
+
+  let reload: NodeJS.Timeout | null = null;
+  const cfgWatch = watch(file, { ignoreInitial: true }).on('all', () => {
+    if (reload) clearTimeout(reload);
+    reload = setTimeout(() => void applyConfig(), 200);
+  });
+  let applying: Promise<void> = Promise.resolve();
+  const applyConfig = () => (applying = applying.then(async () => {
+      try {
+        const next = loadConfig(file);
+        const newFfmpeg = next.ffmpegPath !== cfg.ffmpegPath;
+        cfg = next; configError = null;
+        if (newFfmpeg) ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
+        await syncProjects();
+      } catch (e) { configError = `studio.config.json was not applied: ${describeError(e)}`; }
+      broadcast(snapshot());
+  }));
+  const ticker = setInterval(() => { for (const p of projects.values()) p.tick(); }, 1000);
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'");
+    if (req.path.startsWith('/api') && !sameSite(req)) { res.status(403).json({ error: 'Requests from other sites are not allowed.' }); return; }
+    next();
+  });
+  app.use(express.json({ limit: '64kb' }));
+
+  app.get('/api/session', (req, res) => { res.json({ app: 'bot-studio-control', locked: !lock.unlocked(req) }); });
+  app.post('/api/login', (req, res) => {
+    const { pin } = z.object({ pin: z.string().max(64) }).parse(req.body);
+    const r = lock.tryPin(pin, req.socket.remoteAddress ?? '');
+    if ('error' in r) { res.status(401).json(r); return; }
+    res.cookie('studio_session', r.token, { httpOnly: true, sameSite: 'strict', maxAge: 30 * 24 * 3600 * 1000 });
+    res.json({ ok: true });
+  });
+  app.use('/api', (req, res, next) => { if (lock.unlocked(req)) next(); else res.status(401).json({ error: 'Enter the PIN first.' }); });
+
+  const project = (req: Request<{ id: string }>) => {
+    const p = projects.get(req.params.id);
+    if (!p) throw new HttpError(404, 'No such project.');
+    return p;
+  };
+  const queryPath = (req: Request) => z.string().min(1).max(500).parse(req.query.path);
+
+  app.get('/api/state', (_req, res) => { res.json(snapshot()); });
+  app.get('/api/windows', async (_req, res) => { res.json(await listWindows()); });
+  app.post('/api/ffmpeg/recheck', async (_req, res) => {
+    ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
+    broadcast({ type: 'studio', state: globals() });
+    res.json({ available: ffmpeg.available });
+  });
+  app.post('/api/projects/:id/capture', async (req, res) => {
+    const b = z.object({ hwnd: z.string().regex(/^\d{1,20}$/).nullable(), method: z.enum(['gfxcapture', 'ddagrab', 'gdigrab']).optional() }).parse(req.body);
+    await project(req).capture.setTarget(b.hwnd, b.method);
+    res.json({ ok: true });
+  });
+  app.get('/api/projects/:id/stream', (req, res) => {
+    const p = project(req);
+    if (!p.capture.ready) throw new HttpError(409, 'Pick a window first.');
+    p.capture.addViewer(res);
+  });
+  app.post('/api/projects/:id/record', async (req, res) => {
+    const { action } = z.object({ action: z.enum(['start', 'stop']) }).parse(req.body);
+    const c = project(req).capture;
+    if (action === 'start') await c.startRecording({ run_id: null, title: 'Manual recording', auto: false });
+    else await c.stopRecording();
+    res.json({ ok: true });
+  });
+  app.post('/api/projects/:id/reviews/:task/decision', (req, res) => {
+    const b = z.object({ decision: z.enum(DECISIONS), revision: z.number().int(), comment: z.string().trim().max(4000).default('') }).parse(req.body);
+    res.json(project(req).decide(req.params.task, b.revision, b.decision, b.comment));
+  });
+  app.post('/api/projects/:id/bots/:bot/control', (req, res) => {
+    const { action } = z.object({ action: z.enum(['pause', 'resume']) }).parse(req.body);
+    const p = project(req);
+    if (!p.hasBot(req.params.bot)) throw new HttpError(404, 'No such bot.');
+    p.control(req.params.bot, action);
+    res.json({ ok: true });
+  });
+  app.get('/api/projects/:id/logs/:bot', (req, res) => {
+    const p = project(req);
+    if (!p.logs.has(req.params.bot)) throw new HttpError(404, 'This bot has no log file yet.');
+    const q = z.object({ line: z.coerce.number().int().positive().optional(), match: z.string().max(300).optional() }).parse(req.query);
+    res.json(logExcerpt(path.join(p.studio, 'logs', `${req.params.bot}.log`), q));
+  });
+  app.get('/api/projects/:id/history', (req, res) => { res.json(store.history(project(req).cfg.id)); });
+  app.get('/api/projects/:id/artifact', (req, res) => {
+    const p = project(req), rel = queryPath(req);
+    if (!p.state().artifacts.some((a) => a.path === rel)) throw new HttpError(404, 'That file is not in this project\'s artifact list.');
+    const full = resolveInside(p.cfg.path, rel);
+    if (!full) throw new HttpError(404, 'File not found.');
+    if (fs.statSync(full).size > 2 << 20) throw new HttpError(413, 'This file is over 2 MB, too large to show here.');
+    res.json({ text: readText(full) });
+  });
+  app.get('/api/projects/:id/git', async (req, res) => {
+    const dir = project(req).cfg.path;
+    // Read-only and without optional locks, so it never gets in the way of a bot using git here.
+    const git = async (...a: string[]) => (await run('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', '-C', dir, ...a], { windowsHide: true, timeout: 15000, maxBuffer: 32 << 20 })).stdout;
+    try {
+      if (path.relative(fs.realpathSync.native((await git('rev-parse', '--show-toplevel')).trim()), fs.realpathSync.native(dir))) { res.json(null); return; }
+      const [branch, log, status, diff] = await Promise.all([
+        git('branch', '--show-current'), git('log', '-20', '--format=%h%x09%cI%x09%s').catch(() => ''), git('status', '--short'),
+        git('diff', 'HEAD', '--no-ext-diff', '--no-textconv', '--no-color').catch(() => ''),
+      ]);
+      const max = 300_000;
+      const info: GitInfo = {
+        branch: branch.trim(), changed: status.split('\n').filter(Boolean), diff: diff.slice(0, max), truncated: diff.length > max,
+        commits: log.split('\n').filter(Boolean).map((l) => { const [hash = '', at = '', ...s] = l.split('\t'); return { hash, at, subject: s.join('\t') }; }),
+      };
+      res.json(info);
+    } catch { res.json(null); }
+  });
+
+  // Settings can point the studio at any folder, so they change only from this PC.
+  const local = (req: Request) => remoteAllowed(req.socket.remoteAddress, { ALLOW_LAN_BIND: false, remoteAccess: 'tailscale' }) && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
+  const mustBeLocal = (req: Request) => { if (!local(req)) throw new HttpError(403, 'Settings can only be changed on the PC running the studio.'); };
+  app.get('/api/settings', (req, res) => {
+    const info: SettingsInfo = { file, editable: local(req), watchdogSeconds: cfg.watchdogSeconds, staleAfterSeconds: cfg.staleAfterSeconds, autoRecord: cfg.autoRecord, remoteAccess: bound.lan ? cfg.remoteAccess : 'off', pin: cfg.pin !== '', projects: cfg.projects.map(({ id, name, kind, path: p }) => ({ id, name, kind, path: p })) };
+    res.json(info);
+  });
+  app.post('/api/settings', async (req, res) => {
+    mustBeLocal(req);
+    const b = z.object({ watchdogSeconds: z.number().min(10).max(86400), staleAfterSeconds: z.number().min(30).max(86400), autoRecord: z.boolean() }).partial().parse(req.body);
+    editConfig(file, (raw) => Object.assign(raw, b));
+    await applyConfig();
+    res.json({ ok: true });
+  });
+  app.post('/api/settings/projects', async (req, res) => {
+    mustBeLocal(req);
+    const b = z.object({ path: z.string().trim().min(1).max(500), name: z.string().trim().max(80).optional() }).parse(req.body);
+    const dir = path.resolve(b.path);
+    if (!path.isAbsolute(b.path) || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new HttpError(400, 'That folder does not exist. Use its full path, like C:\\Games\\MyGame.');
+    if (cfg.projects.some((p) => p.path.toLowerCase() === dir.toLowerCase())) throw new HttpError(409, 'That folder is already connected.');
+    if (dir === path.parse(dir).root) throw new HttpError(400, 'Pick a project folder, not a whole drive.');
+    const name = b.name || path.basename(dir), base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'project';
+    let id = base;
+    for (let n = 2; cfg.projects.some((p) => p.id.toLowerCase() === id); n++) id = `${base}-${n}`;
+    editConfig(file, (raw) => { raw.projects.push({ id, name, kind: detectKind(dir), path: dir }); });
+    await applyConfig();
+    res.json({ id });
+  });
+  app.post('/api/settings/projects/:id/remove', async (req, res) => {
+    mustBeLocal(req);
+    editConfig(file, (raw) => { raw.projects = raw.projects.filter((p) => p.id !== req.params.id); });
+    await applyConfig();
+    res.json({ ok: true });
+  });
+  app.get('/api/projects/:id/media', (req, res, next) => {
+    const rel = queryPath(req);
+    const full = IMAGE.test(rel) || VIDEO.test(rel) ? resolveInside(project(req).cfg.path, rel) : null;
+    if (!full || !(IMAGE.test(full) || VIDEO.test(full))) throw new HttpError(404, 'File not found.');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    res.sendFile(full, { dotfiles: 'allow', cacheControl: false, headers: { 'Cache-Control': 'no-cache' } }, (e) => { if (e && !res.headersSent) next(e); });
+  });
+  app.use('/api', (_req, res) => { res.status(404).json({ error: 'Not found.' }); });
+
+  const dist = path.join(ROOT, 'web/dist');
+  app.use(express.static(dist));
+  app.get('/{*any}', (_req, res) => {
+    if (fs.existsSync(path.join(dist, 'index.html'))) res.sendFile(path.join(dist, 'index.html'));
+    else res.status(503).type('text').send('The dashboard is not built yet. Run: npm run build');
+  });
+  app.use((e: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) { res.end(); return; }
+    const status = e instanceof HttpError || e instanceof DecisionError ? e.status : e instanceof z.ZodError ? 400 : e instanceof CaptureError ? 409 : ((e as { status?: number })?.status ?? 500);
+    if (status >= 500) console.error(e);
+    res.status(status).json({ error: describeError(e) });
+  });
+
+  const server = http.createServer(app);
+  server.on('connection', (s) => { if (!remoteAllowed(s.remoteAddress, { ALLOW_LAN_BIND: bound.lan, remoteAccess: cfg.remoteAccess })) s.destroy(); });
+  server.on('upgrade', (req, socket, head) => {
+    if (new URL(req.url ?? '/', 'http://x').pathname !== '/ws' || !sameSite(req) || !lock.unlocked(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
+  const alive = new WeakSet<WebSocket>();
+  wss.on('connection', (ws) => {
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
+    ws.on('error', () => ws.terminate());
+    ws.send(JSON.stringify(snapshot()));
+  });
+  const ping = setInterval(() => { for (const c of wss.clients) { if (!alive.has(c)) c.terminate(); else { alive.delete(c); c.ping(); } } }, 30_000);
+
+  return {
+    server, projects,
+    get config() { return cfg; },
+    listen: (port = bound.port) => new Promise<number>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, bound.lan ? '0.0.0.0' : '127.0.0.1', () => { const a = server.address(); resolve(typeof a === 'object' && a ? a.port : bound.port); });
+    }),
+    async close() {
+      clearInterval(ticker); clearInterval(ping);
+      if (reload) clearTimeout(reload);
+      await cfgWatch.close();
+      await Promise.all([...projects.values()].map((p) => p.close()));
+      for (const c of wss.clients) c.terminate();
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+      store.close();
+    },
+  };
+}
