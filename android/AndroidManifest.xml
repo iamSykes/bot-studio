@@ -8,7 +8,7 @@
     <!-- Plain http is only used inside Tailscale, which encrypts everything itself. MainActivity refuses other addresses. -->
     <application android:label="Bot Studio" android:icon="@mipmap/icon" android:banner="@drawable/banner" android:theme="@style/App" android:allowBackup="false" android:usesCleartextTraffic="true" android:enableOnBackInvokedCallback="true">
         <!-- resizeable and handling every size change: folding and unfolding fills the new screen without reloading -->
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize"
+        <activity android:name=".MainActivity" android:label="Bot Studio" android:icon="@mipmap/icon" android:banner="@drawable/banner" android:exported="true" android:launchMode="singleTask" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboard|keyboardHidden|navigation|uiMode|layoutDirection|locale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

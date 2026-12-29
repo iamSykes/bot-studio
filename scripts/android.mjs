@@ -17,7 +17,7 @@ const run = (cmd, ...args) => { const r = spawnSync(cmd, args, { cwd: OUT, encod
 const java = (name, ...args) => run(path.join(JDK, 'bin/java.exe'), '-cp', path.join(TOOLS, 'lib', name), ...args);
 
 const address = process.argv[2] ?? '';
-if (address && !/^[a-z0-9.-]+\.ts\.net$/.test(address)) { console.error('The address must end in .ts.net'); process.exit(1); }
+if (address && !/^([a-z0-9.-]+\.ts\.net|100(\.\d{1,3}){3})$/.test(address)) { console.error('The address must end in .ts.net, or be the Tailscale number of the PC'); process.exit(1); }
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const code = version.split('.').reduce((n, x) => n * 1000 + Number(x), 0);
 fs.cpSync(path.join(HERE, 'res'), out('res'), { recursive: true });
