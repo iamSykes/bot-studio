@@ -1,4 +1,3 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import net from 'node:net';
 import type { Config } from './config.ts';
@@ -31,31 +30,4 @@ export function sameSite(req: IncomingMessage): boolean {
   if (origin) { try { if (new URL(origin).host !== new URL(`http://${host}`).host) return false; } catch { return false; } }
   const site = req.headers['sec-fetch-site'];
   return !(site === 'cross-site' || site === 'same-site');
-}
-
-export class PinLock {
-  private sessions = new Set<string>();
-  private fails = new Map<string, { count: number; until: number }>();
-  private pin: () => string;
-  constructor(pin: () => string) { this.pin = pin; }
-  get required() { return this.pin() !== ''; }
-
-  private token(req: IncomingMessage) { return /(?:^|;\s*)studio_session=([a-f0-9]+)/.exec(req.headers.cookie ?? '')?.[1]; }
-  unlocked(req: IncomingMessage) { const t = this.token(req); return !this.required || (!!t && this.sessions.has(t)); }
-
-  /** Returns a session token, or the reason the PIN was refused. */
-  tryPin(pin: string, addr: string): { token: string } | { error: string } {
-    const f = this.fails.get(addr);
-    if (f && f.until > Date.now()) return { error: `Too many tries. Wait ${Math.ceil((f.until - Date.now()) / 1000)} seconds.` };
-    const hash = (s: string) => createHash('sha256').update(s).digest();
-    if (!timingSafeEqual(hash(pin), hash(this.pin()))) {
-      const count = (f?.count ?? 0) + 1;
-      this.fails.set(addr, { count, until: count >= 5 ? Date.now() + 60_000 * 2 ** Math.min(count - 5, 6) : 0 });
-      return { error: 'That PIN is not right.' };
-    }
-    this.fails.delete(addr);
-    const token = randomBytes(32).toString('hex');
-    this.sessions.add(token);
-    return { token };
-  }
 }

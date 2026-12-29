@@ -1,28 +1,34 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
-import type { FindingState, LogLine, ProjectState, ServerMessage, StudioState } from '@studio/shared/state';
+import type { FindingState, LogLine, ProjectState, ServerMessage, SessionInfo, StudioState } from '@studio/shared/state';
 
 type Link = 'connecting' | 'open' | 'lost' | 'locked';
-interface Snapshot { link: Link; studio: StudioState | null; logs: Record<string, Record<string, LogLine[]>> }
+interface Snapshot { link: Link; session: SessionInfo | null; studio: StudioState | null; logs: Record<string, Record<string, LogLine[]>> }
 
-let current: Snapshot = { link: 'connecting', studio: null, logs: {} };
+let current: Snapshot = { link: 'connecting', session: null, studio: null, logs: {} };
 const listeners = new Set<() => void>();
 const set = (next: Partial<Snapshot>) => { current = { ...current, ...next }; listeners.forEach((l) => l()); };
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 export const useStudio = () => useSyncExternalStore(subscribe, () => current);
 
-let retry = 500;
+let retry = 500, turn = 0, waiting: ReturnType<typeof setTimeout> | undefined;
 export async function connect() {
+  clearTimeout(waiting);
+  const mine = ++turn;
   try {
-    const s = (await (await fetch('/api/session')).json()) as { locked: boolean };
-    if (s.locked) { set({ link: 'locked' }); return; }
-  } catch { again(); return; }
+    const s = (await (await fetch('/api/session')).json()) as SessionInfo;
+    if (mine !== turn) return;
+    fresh(s.page);
+    // Looks again now and then, so a phone notices when the account has been made on the PC.
+    if (s.locked) { retry = 500; set({ link: 'locked', session: s, studio: null, logs: {} }); waiting = setTimeout(() => void connect(), 5000); return; }
+    set({ session: s });
+  } catch { if (mine === turn) again(); return; }
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.onmessage = (e) => { retry = 500; receive(JSON.parse(e.data as string) as ServerMessage); };
-  ws.onclose = again;
+  ws.onclose = () => { if (mine === turn) again(); };
 }
 function again() {
-  set({ link: current.studio ? 'lost' : 'connecting' });
-  setTimeout(() => void connect(), retry);
+  if (current.link !== 'locked') set({ link: current.studio ? 'lost' : 'connecting' });
+  waiting = setTimeout(() => void connect(), retry);
   retry = Math.min(retry * 1.6, 5000);
 }
 /** The dashboard this page came from. After an update the PC hands out another one, so the page loads itself again. */
@@ -32,10 +38,13 @@ function refresh() {
   if (typing()) setTimeout(refresh, 3000); // never throw away a half-written comment
   else location.reload();
 }
+function fresh(now: string) {
+  if (!page) page = now;
+  else if (now && now !== page) { page = now; refresh(); }
+}
 function receive(m: ServerMessage) {
   if (m.type === 'snapshot') {
-    if (!page) page = m.page;
-    else if (m.page && m.page !== page) { page = m.page; refresh(); }
+    fresh(m.page);
     set({ link: 'open', studio: m.state, logs: m.logs });
   }
   else if (!current.studio) return;
@@ -55,7 +64,7 @@ export async function api<T = unknown>(path: string, body?: unknown): Promise<T>
     res = await fetch(path, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   } catch { throw new Error('The studio server is not answering. Restart Bot Studio.'); }
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (res.status === 401 && path !== '/api/login') set({ link: 'locked' });
+  if (res.status === 401 && path !== '/api/login') void connect();
   if (!res.ok) throw new Error(data.error ?? `The request failed (${res.status}).`);
   return data;
 }

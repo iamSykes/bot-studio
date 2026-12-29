@@ -40,8 +40,11 @@ function notify(title: string, body: string, click?: () => void) {
   n.on('close', () => live.delete(n));
   n.show();
 }
-function onAlert(a: StudioAlert) {
+async function onAlert(a: StudioAlert) {
   if (!saved.notify || win?.isFocused()) return;
+  // While this window is signed out, project names and tasks stay out of notifications too.
+  const [cookie] = (await win?.webContents.session.cookies.get({ url: origin, name: 'studio_session' })) ?? [];
+  if (!cookie || !studio?.signedIn(cookie.value)) return;
   const name = studio?.config.projects.find((p) => p.id === a.project)?.name ?? a.project;
   const view = a.kind === 'review' ? 'review' : a.kind === 'critical' ? 'theater' : 'overview';
   notify(a.title, a.body ? `${name}. ${a.body.slice(0, 160)}` : name, () => win?.webContents.send('go', { project: a.project, view }));
@@ -117,7 +120,7 @@ else void app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'View', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] }]));
   try {
     const { createStudio } = await import('../server/src/app.ts');
-    studio = await createStudio({ onAlert });
+    studio = await createStudio({ onAlert: (a) => void onAlert(a).catch(console.error) });
     let port: number;
     try { port = await studio.listen(); } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;

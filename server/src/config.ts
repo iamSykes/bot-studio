@@ -23,7 +23,6 @@ const ConfigFile = z.object({
   ALLOW_LAN_BIND: z.boolean().default(false),
   remoteAccess: z.enum(['tailscale', 'lan']).default('tailscale'),
   phoneAccess: z.boolean().default(false),
-  pin: z.string().regex(/^(\d{4,12})?$/, 'must be 4 to 12 digits, or empty').default(''),
   watchdogSeconds: z.number().positive().default(300),
   staleAfterSeconds: z.number().positive().default(600),
   autoRecord: z.boolean().default(true),
@@ -60,11 +59,10 @@ export function describeError(e: unknown): string {
 }
 
 export function loadConfig(file: string): Config {
-  if (!fs.existsSync(file)) writeJsonAtomic(file, { port: 4780, ALLOW_LAN_BIND: false, remoteAccess: 'tailscale', pin: '', watchdogSeconds: 300, staleAfterSeconds: 600, autoRecord: true, projects: [] });
+  if (!fs.existsSync(file)) writeJsonAtomic(file, { port: 4780, ALLOW_LAN_BIND: false, remoteAccess: 'tailscale', watchdogSeconds: 300, staleAfterSeconds: 600, autoRecord: true, projects: [] });
   const cfg = ConfigFile.parse(JSON.parse(readText(file)));
   const env = process.env;
   if (env.ALLOW_LAN_BIND) cfg.ALLOW_LAN_BIND = env.ALLOW_LAN_BIND.toLowerCase() === 'true';
-  if (env.STUDIO_PIN) cfg.pin = z.string().regex(/^\d{4,12}$/, 'STUDIO_PIN must be 4 to 12 digits').parse(env.STUDIO_PIN);
   const base = path.dirname(path.resolve(file));
   for (const p of cfg.projects) p.path = path.resolve(base, p.path);
   return cfg;

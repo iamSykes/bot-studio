@@ -2,7 +2,6 @@
   "port": 4790,
   "ALLOW_LAN_BIND": false,
   "remoteAccess": "tailscale",
-  "pin": "",
   "watchdogSeconds": 300,
   "staleAfterSeconds": 120,
   "autoRecord": true,

@@ -61,6 +61,12 @@ It raises the version, runs the tests, builds the installer and publishes it.
 | `artifacts` | Per project: files shown in Files |
 | `screenshots` | Per project: picture folders (`shots`, `screenshots`) |
 
+## Account
+
+The first start asks for a username and password, on the PC itself. After that every device has to sign in before it sees anything, and stays signed in for 90 days. Change the password or sign out in Settings. A new password signs all other devices out.
+
+The account is only on your PC, in `data/account.json`, without the password itself. Forgot it? Quit Bot Studio, delete that file and open it again. This also means that someone who can use your Windows account can reset it.
+
 ## From your phone
 
 Works from anywhere, for devices signed in to your own Tailscale account and nobody else.
@@ -75,7 +81,7 @@ The same `Bot-Studio.apk` opens straight into Theater on a Fire TV with Fire OS 
 
 `phone-link/` holds the program behind the switch. It appears in Tailscale as a device named `bot-studio` that offers only this dashboard. The PC has to be on, with Bot Studio running. Settings can only be changed on the PC.
 
-Without that program, `"ALLOW_LAN_BIND": true` and a `"pin"` in the settings file let devices connect directly: Tailscale devices, or with `"remoteAccess": "lan"` your home network too.
+Without that program, `"ALLOW_LAN_BIND": true` in the settings file lets devices connect directly, after signing in: Tailscale devices, or with `"remoteAccess": "lan"` your home network too.
 
 ## Work on it
 

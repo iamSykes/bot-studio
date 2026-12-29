@@ -1,4 +1,4 @@
-import { Fragment, StrictMode, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Fragment, StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Columns2, FileText, ListVideo, MonitorPlay, Settings2, SquareSplitHorizontal } from 'lucide-react';
 import type { ProjectState } from '@studio/shared/state';
@@ -7,7 +7,8 @@ import { desktop, useUpdate } from './desktop';
 import { LogPane } from './LogPane';
 import { Checklist, doneCount, leftText } from './Checklist';
 import { timeLeft } from './eta';
-import { api, connect, ShellContext, useNow, useStudio, type GoTarget, type LogTarget, type Shell, type View } from './store';
+import { SignIn } from './SignIn';
+import { connect, ShellContext, useNow, useStudio, type GoTarget, type LogTarget, type Shell, type View } from './store';
 import { Button, Code, Empty, listKeys, Select } from './ui';
 import { Files } from './views/Files';
 import { needCount, Overview } from './views/Overview';
@@ -27,23 +28,6 @@ const VIEWS: { id: View; label: string; icon: typeof ListVideo }[] = [
 function useSaved<T extends string>(key: string, initial: T, ok: (v: string) => boolean = () => true) {
   const [v, set] = useState<T>(() => { const s = localStorage.getItem(key); return s !== null && ok(s) ? (s as T) : initial; });
   return [v, useCallback((n: T) => { localStorage.setItem(key, n); set(n); }, [key])] as const;
-}
-
-function PinScreen() {
-  const [pin, setPin] = useState('');
-  const [error, setError] = useState('');
-  const submit = (e: FormEvent) => { e.preventDefault(); api('/api/login', { pin }).then(() => void connect()).catch((x: Error) => { setError(x.message); setPin(''); }); };
-  return (
-    <main className="grid h-dvh place-content-center p-6">
-      <form onSubmit={submit} className="w-[min(88vw,280px)]">
-        <h1 className="text-[20px] leading-7">Bot Studio</h1>
-        <label htmlFor="pin" className="mt-4 block text-soft">PIN</label>
-        <input id="pin" type="password" inputMode="numeric" autoComplete="off" autoFocus value={pin} onChange={(e) => setPin(e.target.value)} className="mt-1 h-11 w-full rounded-lg bg-well px-3 text-[18px]" />
-        {error && <p role="alert" className="mt-2 text-bad">{error}</p>}
-        <Button type="submit" variant="primary" disabled={!pin} className="mt-4 h-11 w-full">Unlock</Button>
-      </form>
-    </main>
-  );
 }
 
 function ProjectLine({ p }: { p: ProjectState }) {
@@ -114,7 +98,7 @@ function App() {
   useEffect(() => { document.title = total ? `(${total}) Bot Studio` : 'Bot Studio'; }, [total]);
   const shell = useMemo<Shell | null>(() => (project ? { project, target, go, openLog: setLog, toast, run } : null), [project, target, go, toast, run]);
 
-  if (link === 'locked') return <PinScreen />;
+  if (link === 'locked') return <SignIn />;
   if (!studio) return <main className="drag grid h-dvh place-content-center text-soft">Starting…</main>;
   const showSettings = settings || !project;
   const splitOn = split === 'on' && !showSettings;
@@ -165,4 +149,4 @@ const tv = new URLSearchParams(location.search).has('tv');
 if (tv) document.querySelector('meta[name=viewport]')!.setAttribute('content', 'width=1040');
 document.documentElement.classList.toggle('desktop', !!desktop);
 void connect();
-createRoot(document.getElementById('root')!).render(<StrictMode>{tv ? <Tv pin={<PinScreen />} /> : <App />}</StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode>{tv ? <Tv signIn={<SignIn />} /> : <App />}</StrictMode>);

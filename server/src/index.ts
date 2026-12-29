@@ -18,7 +18,6 @@ try {
   console.log(`\n  Bot Studio is running at ${url}`);
   if (config.ALLOW_LAN_BIND) {
     console.log(`  Remote access: ${config.remoteAccess === 'lan' ? 'your local network and Tailscale' : 'Tailscale only'}`);
-    if (!config.pin) console.log('  WARNING: no PIN is set. Any device that can connect can see your windows and approve work.');
   }
   console.log('  Press Ctrl+C to stop.\n');
   openBrowser(url);

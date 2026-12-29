@@ -7,9 +7,10 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { Approval, Control, Finding, Heartbeat, ID_PATTERN, Review, Run } from '@studio/shared/protocol';
-import type { GitInfo, ProjectState, ServerMessage, SettingsInfo, StudioAlert } from '@studio/shared/state';
+import type { GitInfo, ProjectState, ServerMessage, SessionInfo, SettingsInfo, StudioAlert } from '@studio/shared/state';
 import { timeLeft } from '../../web/src/eta.ts';
 import { newer } from '../../desktop/updater.ts';
+import { Account } from '../src/account.ts';
 import { createStudio } from '../src/app.ts';
 import { Chats, usualPace } from '../src/chats.ts';
 import { JpegSplitter, ownerOf } from '../src/capture.ts';
@@ -30,9 +31,13 @@ async function until<T>(what: string, f: () => T | undefined | false | null, ms 
   const end = Date.now() + ms;
   for (;;) { const v = f(); if (v) return v; if (Date.now() > end) assert.fail(`timed out: ${what}`); await new Promise((r) => setTimeout(r, 30)); }
 }
+/** This device's sign-in, sent with everything below unless a test says otherwise. */
+let cookie = '';
+const fetch = (url: string, o: RequestInit = {}) => globalThis.fetch(url, { ...o, headers: { cookie, ...(o.headers as Record<string, string>) } });
+const socket = (at: string, more: object = {}) => new WebSocket(base.replace('http', 'ws') + at, { headers: { cookie }, ...more });
 const post = (p: string, body: unknown, headers = {}) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
 /** fetch() will not send a forged Host header, so use http directly. */
-const rawGet = (p: string, headers: Record<string, string>) => new Promise<number>((res, rej) => http.get(base + p, { headers }, (r) => { r.resume(); res(r.statusCode!); }).on('error', rej));
+const rawGet = (p: string, headers: Record<string, string>) => new Promise<number>((res, rej) => http.get(base + p, { headers: { cookie, ...headers } }, (r) => { r.resume(); res(r.statusCode!); }).on('error', rej));
 const review = { protocol: 1, task_id: 'look', revision: 1, bot_id: 'art', kind: 'general', title: 'Look', submitted_at: now() };
 
 before(async () => {
@@ -43,6 +48,14 @@ before(async () => {
   fs.writeFileSync(cfgFile, JSON.stringify(baseCfg));
   studio = await createStudio({ configFile: cfgFile, dataDir: path.join(tmp, 'data'), claudeSettings: path.join(tmp, 'claude/settings.json'), onAlert: (a) => alerts.push(a) });
   base = `http://127.0.0.1:${await studio.listen()}`;
+  const far = { host: 'my-pc.tail1.ts.net' }, me = { name: 'Tester', password: 'correct horse' };
+  assert.deepEqual([(await fetch(`${base}/api/state`)).status, (await post('/api/login', me)).status], [401, 401], 'nothing opens before there is an account');
+  assert.equal((await post('/api/account', me, { 'X-Forwarded-For': '100.64.1.2' })).status, 403, 'only the PC can create it');
+  assert.equal(await new Promise<number>((r) => { const q = http.request(`${base}/api/account`, { method: 'POST', headers: { ...far, 'content-type': 'application/json' } }, (x) => { x.resume(); r(x.statusCode!); }); q.end(JSON.stringify(me)); }), 403);
+  assert.equal((await post('/api/account', { ...me, password: 'short' })).status, 400);
+  const made = await post('/api/account', me);
+  assert.match(made.headers.get('set-cookie')!, /HttpOnly.*SameSite=Strict/i);
+  cookie = made.headers.get('set-cookie')!.split(';')[0]!;
 });
 after(async () => { await studio.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
@@ -57,7 +70,7 @@ test('every example in BOT_PROTOCOL.md matches the schemas', () => {
 });
 
 test('heartbeats and logs reach the dashboard live', async () => {
-  const ws = new WebSocket(base.replace('http', 'ws') + '/ws');
+  const ws = socket('/ws');
   const got: ServerMessage[] = [];
   ws.on('message', (d) => got.push(JSON.parse(String(d))));
   await until('snapshot', () => got[0]?.type === 'snapshot');
@@ -131,7 +144,7 @@ test('other websites cannot reach the studio', async () => {
   assert.equal(await rawGet('/api/state', { Host: 'evil.example' }), 403);
   assert.equal(await rawGet('/api/state', { 'Sec-Fetch-Site': 'cross-site' }), 403);
   assert.equal(await rawGet('/api/state', { Host: 'my-pc.tail1234.ts.net' }), 200);
-  const ws = new WebSocket(base.replace('http', 'ws') + '/ws', { origin: 'https://evil.example' });
+  const ws = socket('/ws', { origin: 'https://evil.example' });
   await assert.rejects(new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); }));
 });
 
@@ -142,24 +155,52 @@ test('remote addresses are limited to Tailscale unless LAN is chosen', () => {
   assert.ok(remoteAllowed('192.168.1.5', lan) && !remoteAllowed('8.8.8.8', lan));
 });
 
-test('config edits apply live, mistakes are reported, and the PIN locks everything', async () => {
+test('config edits apply live and mistakes are reported', async () => {
+  const get = async () => (await (await fetch(`${base}/api/state`)).json() as { state: { config_error: string | null; projects: unknown[] } }).state;
   fs.writeFileSync(cfgFile, '{ nope');
-  await until('config error', () => studio.config.pin === '');
-  await new Promise((r) => setTimeout(r, 600));
-  const s = await (await fetch(`${base}/api/state`)).json() as { state: { config_error: string | null; projects: unknown[] } };
-  assert.ok(s.state.config_error); assert.equal(s.state.projects.length, 1);
-  fs.writeFileSync(cfgFile, JSON.stringify({ ...baseCfg, pin: '4321' }));
-  await until('pin applied', () => studio.config.pin === '4321');
-  assert.equal((await fetch(`${base}/api/state`)).status, 401);
-  assert.equal((await post('/api/login', { pin: '0000' })).status, 401);
-  const ok = await post('/api/login', { pin: '4321' });
-  const cookie = ok.headers.get('set-cookie')!;
-  assert.match(cookie, /HttpOnly.*SameSite=Strict/i);
-  assert.equal((await fetch(`${base}/api/state`, { headers: { cookie: cookie.split(';')[0]! } })).status, 200);
-  for (let i = 0; i < 5; i++) await post('/api/login', { pin: '1111' });
-  assert.equal((await post('/api/login', { pin: '4321' })).status, 401, 'locked out after repeated misses');
+  let s = await get();
+  for (let n = 0; !s.config_error && n < 100; n++) { await new Promise((r) => setTimeout(r, 50)); s = await get(); }
+  assert.ok(s.config_error); assert.equal(s.projects.length, 1);
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...baseCfg, pin: '4321', watchdogSeconds: 3 }));
+  await until('new time limit', () => studio.config.watchdogSeconds === 3);
   fs.writeFileSync(cfgFile, JSON.stringify(baseCfg));
-  await until('pin removed', () => studio.config.pin === '');
+  await until('old time limit', () => studio.config.watchdogSeconds === 2);
+});
+
+test('nothing is reachable without signing in, and a sign-in can be taken back', async () => {
+  const out = { cookie: '' }, me = { name: ' tester ', password: 'correct horse' }, as = (c: string) => ({ cookie: c });
+  const status = async (p: string, headers: object) => (await fetch(base + p, { headers: headers as Record<string, string> })).status;
+  for (const p of ['/api/state', '/api/settings', '/api/projects/game/history', '/api/projects/game/media?path=shots/a.png']) assert.equal(await status(p, out), 401, p);
+  for (const at of ['/ws', '/live/game/1']) await new Promise<void>((r, no) => { const ws = socket(at, { headers: out }); ws.on('open', () => no(new Error(`${at} opened`))); ws.on('error', () => r()); });
+  const seen = await (await fetch(`${base}/api/session`, { headers: { ...out, 'X-Forwarded-For': '100.64.1.2' } })).json() as SessionInfo;
+  assert.deepEqual([seen.locked, seen.account, seen.local, seen.file], [true, true, false, undefined]);
+  assert.equal((await post('/api/account', me)).status, 409, 'a second account cannot replace the first');
+
+  const login = async (body: object) => { const r = await post('/api/login', body, out); return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0] ?? '' }; };
+  assert.equal((await login({ ...me, name: 'other' })).status, 401);
+  const phone = await login(me);
+  assert.equal(await status('/api/state', as(phone.cookie)), 200);
+  const file = path.join(tmp, 'data/account.json'), text = fs.readFileSync(file, 'utf8');
+  assert.ok(!text.includes(me.password) && !text.includes(phone.cookie.split('=')[1]!), 'the file gives neither password nor session away');
+  assert.ok(new Account(file).valid(phone.cookie.split('=')[1]!), 'a restart keeps devices signed in');
+  const ws = socket('/ws', { headers: as(phone.cookie) }), closed = new Promise((r) => ws.on('close', r));
+  await new Promise((r) => ws.once('message', r));
+  assert.equal((await post('/api/logout', {}, as(phone.cookie))).status, 200);
+  await closed;
+  assert.equal(await status('/api/state', as(phone.cookie)), 401);
+
+  const tv = await login(me);
+  assert.equal((await post('/api/account/password', { current: 'wrong one', next: 'battery staple' })).status, 409);
+  const changed = await post('/api/account/password', { current: me.password, next: 'battery staple' });
+  cookie = changed.headers.get('set-cookie')!.split(';')[0]!;
+  assert.deepEqual([await status('/api/state', as(tv.cookie)), await status('/api/state', {}), (await login(me)).status], [401, 200, 401], 'a new password signs the others out');
+  const misses = await Promise.all(Array.from({ length: 6 }, () => post('/api/login', { ...me, password: 'guess' }, { ...out, 'X-Forwarded-For': '100.64.9.9' })));
+  assert.ok(misses.every((r) => r.status === 401));
+  const wait = await post('/api/login', { ...me, password: 'battery staple' }, { ...out, 'X-Forwarded-For': '100.64.9.9' });
+  assert.match((await wait.json() as { error: string }).error, /Too many tries/);
+  assert.equal((await login({ ...me, password: 'battery staple' })).status, 200, 'another device is not held up by it');
+  const bad = path.join(tmp, 'bad.json'); fs.writeFileSync(bad, '{');
+  assert.ok('error' in await new Account(bad).create('x', 'long enough') && 'error' in await new Account(bad).signIn('x', 'long enough', 'a'), 'a damaged file lets nobody in');
 });
 
 test('phone access is switched on this PC only, and shows the sign-in link', async () => {
@@ -219,7 +260,7 @@ test('settings connect and disconnect a folder without touching it, only from th
   assert.deepEqual([p.id, p.kind], ['my-mod', 'minecraft']);
   await until('pictures', () => studio.projects.get('my-mod')?.state().screenshots.some((s) => s.path === 'shots/day/a.png'));
   assert.equal(await (await fetch(`${base}/api/projects/my-mod/git`)).json(), null);
-  const viaName = await new Promise<number>((res) => { const r = http.request(`${base}/api/settings`, { method: 'POST', headers: { host: 'my-pc.tail1.ts.net', 'content-type': 'application/json' } }, (x) => { x.resume(); res(x.statusCode!); }); r.end('{"autoRecord":false}'); });
+  const viaName = await new Promise<number>((res) => { const r = http.request(`${base}/api/settings`, { method: 'POST', headers: { cookie, host: 'my-pc.tail1.ts.net', 'content-type': 'application/json' } }, (x) => { x.resume(); res(x.statusCode!); }); r.end('{"autoRecord":false}'); });
   assert.equal(viaName, 403);
   assert.equal((await post('/api/settings', { autoRecord: false })).status, 200);
   assert.equal((await get()).autoRecord, false);
@@ -342,7 +383,7 @@ test('time left follows the pace of the steps, and stands still while Claude wai
 });
 
 test('an open page learns which dashboard the PC hands out', async () => {
-  const ws = new WebSocket(base.replace('http', 'ws') + '/ws');
+  const ws = socket('/ws');
   const first = await new Promise<ServerMessage>((r) => ws.once('message', (d) => r(JSON.parse(String(d)) as ServerMessage)));
   ws.close();
   assert.ok(first.type === 'snapshot' && typeof first.page === 'string');
@@ -428,7 +469,7 @@ test('every window is streamed, and a test run records a clip by itself', { skip
     const windows = await until('both windows are found', () => state().windows.length === 2 && state().windows, 15000);
     assert.equal((await post('/api/projects/game/capture', { window: '1', method: 'gdigrab' })).status, 404, 'other windows cannot be chosen');
     await Promise.all(windows.map(async (w) => {
-      const live = new WebSocket(`${base.replace('http', 'ws')}/live/game/${w.id}`);
+      const live = socket(`/live/game/${w.id}`);
       let frames = 0;
       live.on('message', (d: Buffer) => { if (d[0] === 0xff && d[1] === 0xd8) frames++; });
       await until(`10 frames of ${w.title}`, () => frames >= 10);

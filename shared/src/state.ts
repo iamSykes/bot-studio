@@ -74,8 +74,11 @@ export interface StudioState {
   ffmpeg: { available: boolean; version: string | null; methods: CaptureMethod[] };
   auto_record: boolean;
   config_error: string | null;
-  lan: { enabled: boolean; pin: boolean };
+  lan: { enabled: boolean };
 }
+
+/** All that a device learns before it has signed in. `file` is only told on the PC itself. */
+export interface SessionInfo { app: string; locked: boolean; account: boolean; local: boolean; page: string; file?: string }
 
 export type ServerMessage =
   | { type: 'snapshot'; page: string; state: StudioState; logs: Record<string, Record<string, LogLine[]>> }
@@ -86,7 +89,7 @@ export type ServerMessage =
 
 export interface GitInfo { branch: string; commits: { hash: string; at: string; subject: string }[]; changed: string[]; diff: string; truncated: boolean }
 export type PhoneState = { state: 'off' | 'starting' } | { state: 'sign_in'; login: string } | { state: 'ready'; address: string } | { state: 'error'; error: string };
-export interface SettingsInfo { phone: PhoneState; file: string; editable: boolean; watchdogSeconds: number; staleAfterSeconds: number; autoRecord: boolean; claude: { on: boolean; file: string }; remoteAccess: 'off' | 'tailscale' | 'lan'; pin: boolean; projects: { id: string; name: string; kind: string; path: string }[] }
+export interface SettingsInfo { phone: PhoneState; file: string; editable: boolean; watchdogSeconds: number; staleAfterSeconds: number; autoRecord: boolean; claude: { on: boolean; file: string }; remoteAccess: 'off' | 'tailscale' | 'lan'; account: string; projects: { id: string; name: string; kind: string; path: string }[] }
 export interface StudioAlert { kind: 'review' | 'critical' | 'watchdog' | 'error'; project: string; title: string; body: string }
 
 export interface HistoryEvent { id: number; ts: string; type: string; bot_id: string | null; message: string }

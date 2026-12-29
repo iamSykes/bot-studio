@@ -9,7 +9,8 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { WebSocketServer, type WebSocket } from 'ws';
 import { z } from 'zod';
 import { DECISIONS } from '@studio/shared/protocol';
-import type { GitInfo, SettingsInfo, StudioAlert, ServerMessage, StudioState } from '@studio/shared/state';
+import type { GitInfo, SessionInfo, SettingsInfo, StudioAlert, ServerMessage, StudioState } from '@studio/shared/state';
+import { Account, STAY_MS } from './account.ts';
 import { CaptureError, detectFfmpeg, ownerOf, WindowWatch } from './capture.ts';
 import { Chats } from './chats.ts';
 import { PhoneLink } from './phone.ts';
@@ -19,7 +20,7 @@ import { Store } from './db.ts';
 import { readText, resolveInside, worktrees } from './files.ts';
 import { logExcerpt } from './logs.ts';
 import { DecisionError, IMAGE, Project, VIDEO } from './project.ts';
-import { PinLock, remoteAllowed, sameSite } from './security.ts';
+import { remoteAllowed, sameSite } from './security.ts';
 
 const run = promisify(execFile);
 
@@ -41,16 +42,17 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   const phone = new PhoneLink(path.join(ROOT, 'release/phone-link.exe'), path.join(dataDir, 'phone'), path.resolve(file));
   try { claude.refresh(); } catch (e) { console.error(`Claude Code reports: ${describeError(e)}`); }
   let ffmpeg = await detectFfmpeg(cfg.ffmpegPath);
-  const lock = new PinLock(() => cfg.pin);
+  const account = new Account(path.join(dataDir, 'account.json'));
   const projects = new Map<string, Project>();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const video = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+  const tokens = new WeakMap<WebSocket, string>();
 
   const globals = (): Omit<StudioState, 'projects' | 'chats'> => ({
     ffmpeg: { available: ffmpeg.available, version: ffmpeg.version, methods: ffmpeg.methods },
     auto_record: cfg.autoRecord,
     config_error: configError,
-    lan: { enabled: bound.lan, pin: cfg.pin !== '' },
+    lan: { enabled: bound.lan },
   });
   /** Which dashboard this server hands out. An open page that finds another one here loads it. */
   const page = () => { try { return createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'web/dist/index.html'))).digest('hex').slice(0, 16); } catch { return ''; } };
@@ -125,15 +127,46 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   });
   app.use(express.json({ limit: '64kb' }));
 
-  app.get('/api/session', (req, res) => { res.json({ app: 'bot-studio-control', locked: !lock.unlocked(req) }); });
-  app.post('/api/login', (req, res) => {
-    const { pin } = z.object({ pin: z.string().max(64) }).parse(req.body);
-    const r = lock.tryPin(pin, req.socket.remoteAddress ?? '');
-    if ('error' in r) { res.status(401).json(r); return; }
-    res.cookie('studio_session', r.token, { httpOnly: true, sameSite: 'strict', maxAge: 30 * 24 * 3600 * 1000 });
+  /** A request from this PC itself, not one that a phone sent through phone-link. */
+  const local = (req: Request) => !req.headers['x-forwarded-for'] && remoteAllowed(req.socket.remoteAddress, { ALLOW_LAN_BIND: false, remoteAccess: 'tailscale' }) && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
+  const cookie = (res: Response, token: string) => { res.cookie('studio_session', token, { httpOnly: true, sameSite: 'strict', maxAge: STAY_MS }); res.json({ ok: true }); };
+  // phone-link runs on this PC and names the device it speaks for. Nobody else is believed about that.
+  const from = (req: Request) => (remoteAllowed(req.socket.remoteAddress, { ALLOW_LAN_BIND: false, remoteAccess: 'tailscale' }) && req.headers['x-forwarded-for']?.toString()) || (req.socket.remoteAddress ?? '');
+  const Name = z.string().trim().min(1).max(60), Password = z.string().min(1).max(200), NewPassword = z.string().min(8, 'Use at least 8 characters for the password.').max(200);
+  app.get('/api/session', (req, res) => {
+    const info: SessionInfo = { app: 'bot-studio-control', locked: !account.signedIn(req), account: account.exists, local: local(req), page: page(), ...(local(req) && { file: path.join(dataDir, 'account.json') }) };
+    res.json(info);
+  });
+  app.post('/api/account', async (req, res) => {
+    if (!local(req)) throw new HttpError(403, 'Create the account on the PC that runs Bot Studio.');
+    const b = z.object({ name: Name, password: NewPassword }).parse(req.body);
+    const r = await account.create(b.name, b.password);
+    if ('error' in r) throw new HttpError(409, r.error);
+    cookie(res, r.token);
+  });
+  app.post('/api/login', async (req, res) => {
+    if ('pin' in (req.body ?? {})) throw new HttpError(401, 'Bot Studio was updated. Close it and open it again to sign in.'); // a page from before 2.8
+    const b = z.object({ name: Name, password: Password }).parse(req.body);
+    const r = await account.signIn(b.name, b.password, from(req));
+    if ('error' in r) throw new HttpError(401, r.error);
+    cookie(res, r.token);
+  });
+  app.use('/api', (req, res, next) => { if (account.signedIn(req)) next(); else res.status(401).json({ error: 'Sign in first.' }); });
+  /** Live connections end together with the sign-in they came from. */
+  const dropSignedOut = () => { for (const c of [...wss.clients, ...video.clients]) if (!account.valid(tokens.get(c) ?? '')) c.terminate(); };
+  app.post('/api/logout', (req, res) => {
+    account.signOut(account.token(req));
+    dropSignedOut();
+    res.clearCookie('studio_session', { httpOnly: true, sameSite: 'strict' });
     res.json({ ok: true });
   });
-  app.use('/api', (req, res, next) => { if (lock.unlocked(req)) next(); else res.status(401).json({ error: 'Enter the PIN first.' }); });
+  app.post('/api/account/password', async (req, res) => {
+    const b = z.object({ current: Password, next: NewPassword }).parse(req.body);
+    const r = await account.change(b.current, b.next, from(req));
+    if ('error' in r) throw new HttpError(409, r.error);
+    dropSignedOut();
+    cookie(res, r.token);
+  });
 
   const project = (req: Request<{ id: string }>) => {
     const p = projects.get(req.params.id);
@@ -208,10 +241,9 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
   });
 
   // Settings can point the studio at any folder, so they change only from this PC.
-  const local = (req: Request) => !req.headers['x-forwarded-for'] && remoteAllowed(req.socket.remoteAddress, { ALLOW_LAN_BIND: false, remoteAccess: 'tailscale' }) && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
   const mustBeLocal = (req: Request) => { if (!local(req)) throw new HttpError(403, 'Settings can only be changed on the PC running the studio.'); };
   app.get('/api/settings', (req, res) => {
-    const info: SettingsInfo = { file, editable: local(req), phone: phone.state(), watchdogSeconds: cfg.watchdogSeconds, staleAfterSeconds: cfg.staleAfterSeconds, autoRecord: cfg.autoRecord, claude: { on: claude.on, file: claude.file }, remoteAccess: bound.lan ? cfg.remoteAccess : 'off', pin: cfg.pin !== '', projects: cfg.projects.map(({ id, name, kind, path: p }) => ({ id, name, kind, path: p })) };
+    const info: SettingsInfo = { file, editable: local(req), phone: phone.state(), watchdogSeconds: cfg.watchdogSeconds, staleAfterSeconds: cfg.staleAfterSeconds, autoRecord: cfg.autoRecord, claude: { on: claude.on, file: claude.file }, remoteAccess: bound.lan ? cfg.remoteAccess : 'off', account: account.name, projects: cfg.projects.map(({ id, name, kind, path: p }) => ({ id, name, kind, path: p })) };
     res.json(info);
   });
   app.post('/api/settings', async (req, res) => {
@@ -282,9 +314,9 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     const at = new URL(req.url ?? '/', 'http://x').pathname;
     // Video has its own sockets: a browser opens only 6 ordinary connections, which a few streams would use up.
     const want = /^\/live\/([\w.-]+)\/(\d+)$/.exec(at), live = want && projects.get(want[1]!)?.window(want[2]!);
-    if ((at !== '/ws' && !live) || !sameSite(req) || !lock.unlocked(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
-    if (live) { video.handleUpgrade(req, socket, head, (ws) => { ws.on('error', () => ws.terminate()); live.addViewer(ws); }); return; }
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    if ((at !== '/ws' && !live) || !sameSite(req) || !account.signedIn(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
+    if (live) { video.handleUpgrade(req, socket, head, (ws) => { tokens.set(ws, account.token(req)); ws.on('error', () => ws.terminate()); live.addViewer(ws); }); return; }
+    wss.handleUpgrade(req, socket, head, (ws) => { tokens.set(ws, account.token(req)); wss.emit('connection', ws, req); });
   });
   const alive = new WeakSet<WebSocket>();
   wss.on('connection', (ws) => {
@@ -293,10 +325,11 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     ws.on('error', () => ws.terminate());
     ws.send(JSON.stringify(snapshot()));
   });
-  const ping = setInterval(() => { for (const c of wss.clients) { if (!alive.has(c)) c.terminate(); else { alive.delete(c); c.ping(); } } }, 30_000);
+  const ping = setInterval(() => { for (const c of wss.clients) { if (!alive.has(c) || !account.valid(tokens.get(c) ?? '')) c.terminate(); else { alive.delete(c); c.ping(); } } }, 30_000);
 
   return {
     server, projects,
+    signedIn: (token: string) => account.valid(token),
     get config() { return cfg; },
     listen: (port = bound.port) => new Promise<number>((resolve, reject) => {
       server.once('error', reject);

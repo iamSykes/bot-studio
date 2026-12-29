@@ -14,7 +14,7 @@ function next(from: HTMLElement, [dx, dy]: [number, number]): HTMLElement | unde
 }
 
 /** Theater on a TV, for a remote: arrows move, OK fills the screen with one tile, Back returns. */
-export function Tv({ pin }: { pin: ReactNode }) {
+export function Tv({ signIn }: { signIn: ReactNode }) {
   const { link, studio } = useStudio();
   const [picked, setPicked] = useState<string | null>(null);
   const [last, setLast] = useState<string | null>(null);
@@ -25,7 +25,7 @@ export function Tv({ pin }: { pin: ReactNode }) {
       if ((e.target as HTMLElement).closest('input')) return;
       if (e.key === 'Escape') back();
       const way = ARROWS[e.key];
-      if (!way) return;
+      if (!way || !tiles().length) return; // on the sign-in page the TV moves by itself
       e.preventDefault();
       const at = document.activeElement as HTMLElement;
       const to = at.matches('[data-tile]') ? next(at, way) : tiles()[0];
@@ -37,7 +37,7 @@ export function Tv({ pin }: { pin: ReactNode }) {
   }, [picked]);
   // A remote has no pointer, so something is always selected, also after a tile has gone.
   useEffect(() => { if (!document.activeElement || document.activeElement === document.body) (tiles().find((t) => t.dataset.tile === last) ?? tiles()[0])?.focus(); });
-  if (link === 'locked') return pin;
+  if (link === 'locked') return signIn;
   if (!studio) return <main className="grid h-dvh place-content-center text-soft">Connecting to your PC…</main>;
   const problem = link === 'lost' ? 'Connection lost. Trying again…' : studio.config_error;
   return (
