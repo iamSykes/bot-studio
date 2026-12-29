@@ -251,6 +251,11 @@ test('Claude Code sessions report by themselves', async () => {
   const marks = () => (JSON.parse(fs.readFileSync(path.join(home, 'claude-sessions/aaaaaaaa.json'), 'utf8')) as { items: { status: string }[] }).items.map((i) => i.status);
   send('aaaaaaaa', 'PreToolUse', { tool_name: 'mcp__x__wrap_up', tool_input: { recap: 'Which one?', blocked: true } });
   assert.deepEqual(marks(), ['completed', 'in_progress'], 'a step that waits for an answer stays open');
+  send('aaaaaaaa', 'Stop');
+  send('aaaaaaaa', 'UserPromptSubmit');
+  assert.deepEqual(marks(), ['completed', 'in_progress'], 'an unfinished list survives the next message');
+  send('aaaaaaaa', 'PreToolUse', edit);
+  assert.equal(hb(id)?.task, 'Test the gate');
   const bash = { tool_name: 'Bash', tool_input: { command: 'curl -H "token: hunter2"', description: 'Check the server' } };
   send('aaaaaaaa', 'PermissionRequest', bash);
   assert.deepEqual([hb(id)?.status, hb(id)?.task], ['waiting_approval', 'Check the server']);
@@ -264,6 +269,7 @@ test('Claude Code sessions report by themselves', async () => {
   send('aaaaaaaa', 'Stop');
   assert.equal(hb(id)?.status, 'idle');
   send('aaaaaaaa', 'UserPromptSubmit');
+  assert.deepEqual(marks(), [], 'a finished list makes room for the next one');
   send('aaaaaaaa', 'StopFailure', { error: 'rate_limit' });
   assert.equal(hb(id)?.status, 'rate_limited');
   assert.ok(!/hunter2|secret words/.test(fs.readFileSync(path.join(studioDir, 'logs', `${id}.log`), 'utf8') + JSON.stringify(hb(id))));

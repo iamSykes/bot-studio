@@ -133,7 +133,9 @@ function main(e) {
     // Claude closes its list with this instead of ticking the last step. While it waits for an answer, the step stays open.
     if (event === 'PreToolUse' && !e.agent_id && /__wrap_up$/.test(tool) && input.blocked !== true) { for (const i of s.items ?? []) if (i.status === 'in_progress') i.status = 'completed'; s.step = ''; }
     if (event === 'UserPromptSubmit') {
-      if (s.quiet !== false) { s.items = []; s.step = ''; s.bots = []; } // a message sent while Claude works does not end its step list
+      if (s.quiet !== false) s.bots = [];
+      // An unfinished list stays until Claude writes a new one: the message may be an answer, or a notice that background work ended.
+      if (s.quiet !== false && !s.items?.some((i) => i.status !== 'completed')) { s.items = []; s.step = ''; }
       s.waiting = null; s.quiet = false; s.prompted = at;
     }
 
