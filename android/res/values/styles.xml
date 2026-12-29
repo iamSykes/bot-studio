@@ -5,8 +5,5 @@
         <item name="android:windowBackground">@color/page</item>
         <item name="android:colorBackground">@color/page</item>
         <item name="android:colorAccent">#EDEDED</item>
-        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
-        <item name="android:windowSplashScreenBackground">@color/page</item>
-        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

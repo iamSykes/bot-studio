@@ -11,6 +11,7 @@ import { Files } from './views/Files';
 import { needCount, Overview } from './views/Overview';
 import { Review } from './views/Review';
 import { Settings } from './views/Settings';
+import { Tv } from './views/Tv';
 import { Theater } from './views/Theater';
 import { isLive, Wall } from './views/Wall';
 
@@ -138,6 +139,9 @@ function App() {
   );
 }
 
+// The TV app opens this address. A TV reports 960 px across, which would get the phone layout.
+const tv = new URLSearchParams(location.search).has('tv');
+if (tv) document.querySelector('meta[name=viewport]')!.setAttribute('content', 'width=1040');
 document.documentElement.classList.toggle('desktop', !!desktop);
 void connect();
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode>{tv ? <Tv pin={<PinScreen />} /> : <App />}</StrictMode>);

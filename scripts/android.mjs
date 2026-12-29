@@ -24,11 +24,11 @@ fs.cpSync(path.join(HERE, 'res'), out('res'), { recursive: true });
 fs.writeFileSync(out('res/values/pc.xml'), `<resources><string name="pc_address" translatable="false">${address}</string></resources>`);
 
 run(path.join(TOOLS, 'aapt2.exe'), 'compile', '--dir', out('res'), '-o', out('res.zip'));
-run(path.join(TOOLS, 'aapt2.exe'), 'link', '-I', JAR, '--manifest', path.join(HERE, 'AndroidManifest.xml'), '--java', out('gen'), '--min-sdk-version', '33', '--target-sdk-version', '36', '--version-code', String(code), '--version-name', version, '-o', out('app.apk'), out('res.zip'));
+run(path.join(TOOLS, 'aapt2.exe'), 'link', '-I', JAR, '--manifest', path.join(HERE, 'AndroidManifest.xml'), '--java', out('gen'), '--min-sdk-version', '28', '--target-sdk-version', '36', '--version-code', String(code), '--version-name', version, '-o', out('app.apk'), out('res.zip'));
 const files = (d) => fs.readdirSync(d, { recursive: true }).map((f) => path.join(d, f)).filter((f) => /\.(java|class)$/.test(f));
 fs.mkdirSync(out('classes')); fs.mkdirSync(out('dex'));
 run(path.join(JDK, 'bin/javac.exe'), '-encoding', 'UTF-8', '--release', '17', '-Xlint:-options', '-cp', JAR, '-d', out('classes'), ...files(path.join(HERE, 'src')), ...files(out('gen')));
-java('d8.jar', 'com.android.tools.r8.D8', '--release', '--min-api', '33', '--lib', JAR, '--output', out('dex'), ...files(out('classes')));
+java('d8.jar', 'com.android.tools.r8.D8', '--release', '--min-api', '28', '--lib', JAR, '--output', out('dex'), ...files(out('classes')));
 run(path.join(JDK, 'bin/jar.exe'), '--update', '--no-manifest', '--file', out('app.apk'), '-C', out('dex'), 'classes.dex');
 run(path.join(TOOLS, 'zipalign.exe'), '-P', '16', '-f', '4', out('app.apk'), out('aligned.apk'));
 

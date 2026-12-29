@@ -69,6 +69,10 @@ Works from anywhere, for devices signed in to your own Tailscale account and nob
 2. On the phone, install Tailscale from the Play Store and sign in with the same account.
 3. Install `Bot-Studio.apk` and enter the address from Settings. Any browser on the phone works too.
 
+### On a Fire TV
+
+The same `Bot-Studio.apk` opens straight into Theater on a Fire TV with Fire OS 7 or newer. Arrows move between tiles, OK fills the screen with one, and Back returns. Tailscale has to be installed on the stick too, signed in with the same account. It does not work on Vega OS or on Fire OS 5 and 6. Any browser can open the same view by adding `/?tv` to the address.
+
 `phone-link/` holds the program behind the switch. It appears in Tailscale as a device named `bot-studio` that offers only this dashboard. The PC has to be on, with Bot Studio running. Settings can only be changed on the PC.
 
 Without that program, `"ALLOW_LAN_BIND": true` and a `"pin"` in the settings file let devices connect directly: Tailscale devices, or with `"remoteAccess": "lan"` your home network too.
