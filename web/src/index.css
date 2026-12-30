@@ -39,6 +39,48 @@
 .window-end { padding-right: 8px; }
 .desktop .window-end { padding-right: calc(8px + 100vw - env(titlebar-area-width, calc(100vw - 140px))); }
 
+/* Theater. The parts are placed by the width they really have, so Split and the TV get what fits them. */
+.theater { container: theater / inline-size; flex: 1; min-height: 0; display: grid; }
+.stage { display: grid; gap: 1px; background: #2a2a2c; min-height: 100%; grid-template: var(--phone) / minmax(0, 1fr) minmax(0, 1fr); --chats-row: auto; }
+.stage > .need { grid-area: need; }
+.stage > .hero { grid-area: hero; }
+.stage > .rest { grid-area: rest; display: grid; gap: 1px; min-width: 0; min-height: 0; grid-auto-rows: minmax(120px, 1fr); }
+.stage > .film { grid-area: film; height: 330px; }
+.stage > .pic { grid-area: pic; aspect-ratio: 16 / 10; }
+.stage > .tests { grid-area: tests; }
+.stage > .strip { grid-area: strip; display: grid; gap: 1px; min-width: 0; }
+.stage > .tile.hero { aspect-ratio: 390 / 272; }
+.chats { display: grid; gap: 1px; min-width: 0; min-height: 0; }
+.chats > .tile:not(.tall) { aspect-ratio: 16 / 11; }
+.strip > .waits { display: none; }
+@container theater (width >= 600px) {
+  .stage { grid-template-areas: var(--fold); grid-template-columns: 5fr 2fr 3fr; grid-template-rows: var(--fold-rows); }
+  .stage > .need { display: none; }
+  .stage > .film, .stage > .pic, .stage > .tile.hero { aspect-ratio: auto; height: auto; }
+  .chats.many { grid-template-columns: 1fr 1fr; }
+  .chats.many > :last-child:nth-child(odd) { grid-column: span 2; }
+  .chats > .tile:not(.tall) { aspect-ratio: auto; min-height: 180px; }
+  .scroller { position: absolute; inset: 0; overflow: auto; }
+  .strip { grid-template-columns: 1fr 1fr; }
+  .strip > :last-child:nth-child(odd):not(:first-child), .strip > :only-child { grid-column: span 2; }
+  .strip > .waits { display: block; }
+}
+/* Side by side on a phone there is half a line, so a name may take two. */
+@container theater (width < 600px) { .rest .tile-name, .film .tile-name { white-space: normal; } }
+/* Only the full window has a fixed height to share out. */
+@media (width >= 1024px) {
+  .stage { --chats-row: minmax(300px, 6fr); }
+  @container theater (width >= 600px) { .chats { overflow: auto; grid-auto-rows: minmax(11rem, 1fr); } .chats > .tile:not(.tall) { aspect-ratio: auto; } }
+}
+@container theater (width >= 980px) {
+  .stage { grid-template-areas: var(--wide); grid-template-columns: var(--wide-cols); grid-template-rows: var(--wide-rows); }
+  .stage > .rest { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+  .stage > .strip { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); max-height: 24vh; overflow: auto; }
+  .stage > .strip > :nth-child(n):nth-child(n):nth-child(n) { grid-column: auto; }
+  .chats.crowd { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .chats.crowd > * { grid-column: auto !important; }
+}
+
 /* With an odd number of tiles in two columns, the last one takes the whole row. */
 @media (width >= 600px) and (width < 1024px) { .pairs > :last-child:nth-child(odd):not(:first-child) { grid-column: span 2; aspect-ratio: 32 / 9; } .pairs > :only-child { grid-column: span 2; } }
 
@@ -53,8 +95,8 @@
   .listbox { container-type: size; }
   /* All or nothing: the words show only when every step fits below them. */
   .words { max-height: clamp(0px, (100cqh - var(--list) - var(--words) + 1px) * 999, var(--words)); }
+  @container (width >= 620px) { .recent { display: block; } }
 }
-@container (width >= 620px) { .recent { display: block; } }
 @keyframes turn { to { transform: rotate(1turn); } }
 .turn { animation: turn 1.4s linear infinite; }
 

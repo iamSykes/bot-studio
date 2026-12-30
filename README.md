@@ -23,13 +23,15 @@ Other bots appear once they report. Give them this rule, for example in the proj
 | Key | View | Shows |
 |---|---|---|
 | 1 | Overview | Every bot as a track on a timeline, then pictures, activity and commits |
-| 2 | Theater | Every open game window and every Claude chat at once. Click one for its project's recordings and what testers found |
+| 2 | Theater | Every open game window, the newest animation and model, every test result and every Claude chat at once. Click one for its project's recordings and what testers found |
 | 3 | Review | Before and after pictures, playblasts and questions waiting for you |
 | 4 | Files | Two files, pictures or uncommitted changes side by side |
 
 **Split** keeps the live projects beside any view. Esc closes the log and Settings.
 
 Theater finds windows by itself and shows all of them. A game or Blender window belongs to a project when it was started from that project's folder or one of its git worktrees. With four or more live windows, each new one gets half the frames, so the PC stays quick. Roblox Studio and Blender do not always say which file is open, so then the window goes to your only project of that kind. A project without a window counts as live for 10 minutes after a file changes, and shows its newest picture. Other windows are never shown.
+
+Tests appear by themselves when a Claude chat runs a test program such as `npm test`, `gradlew test` or `pytest`, in the front or in the background. Tests that run inside another program, such as Roblox Studio, appear when a bot reports them with the `test` command in [BOT_PROTOCOL.md](BOT_PROTOCOL.md). When a game window was recorded during a failed test, click the test to watch that moment. The newest animations come from the `screenshots` folders of a project and from `.studio/playblasts`.
 
 Chats get a tile each, also when they work outside your connected projects: their title, step, latest actions and the newest thing Claude wrote. They stay for 10 minutes after they finish.
 

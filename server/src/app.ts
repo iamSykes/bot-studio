@@ -114,7 +114,7 @@ export async function createStudio(opts: { configFile?: string; dataDir?: string
     const owned = list.flatMap((w) => { const o = ownerOf(w, places); return o ? [{ ...w, project: o.id, place: o.place }] : []; });
     for (const p of projects.values()) p.follow(owned.filter((w) => w.project === p.cfg.id));
   });
-  const ticker = setInterval(() => { for (const p of projects.values()) p.tick(); if (chats.update()) broadcast({ type: 'chats', chats: chats.list }); }, 1000);
+  const ticker = setInterval(() => { for (const p of projects.values()) p.tick(); const news = chats.update(); if (news) for (const p of projects.values()) p.chatTests(chats.list.filter((c) => c.project === p.cfg.id).flatMap((c) => c.runs)); if (news) broadcast({ type: 'chats', chats: chats.list }); }, 1000);
 
   const app = express();
   app.disable('x-powered-by');

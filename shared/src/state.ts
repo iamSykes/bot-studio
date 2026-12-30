@@ -11,7 +11,11 @@ export interface BotState extends Heartbeat {
   stale: boolean;
   paused: boolean;
 }
-export interface RunState extends Run { overdue: boolean }
+/** One letter for each test: p passed, x failed, r running, w waiting. Names only where they matter, to keep messages small. */
+export interface Tests { marks: string; now: string[]; failed: { name: string; at: string | null; detail?: string; picture?: string }[] }
+export interface RunState extends Run { overdue: boolean; tests: Tests }
+/** Tests that a Claude chat runs by itself. */
+export interface ChatRun { id: string; title: string; status: Run['status']; started_at: string; ended_at: string | null; tests: Tests }
 export interface FindingState extends Finding { run_id: string }
 export type ReviewState = Review & { approval: Approval | null; pending: boolean };
 export interface ClipState extends Clip { path: string; has_times: boolean }
@@ -46,6 +50,8 @@ export interface ProjectState {
   reviews: ReviewState[];
   clips: ClipState[];
   screenshots: FileEntry[];
+  /** Newest finished videos that the project made, such as animation previews. */
+  previews: FileEntry[];
   artifacts: FileEntry[];
   issues: Issue[];
   windows: CaptureState[];
@@ -61,6 +67,7 @@ export interface ChatState {
   /** While it works: when the current step's `ms` was last added up. */
   since: number | null;
   recent: { at: string; text: string }[];
+  runs: ChatRun[];
   /** The newest thing Claude wrote. */
   said: string;
   began: string; updated_at: string;

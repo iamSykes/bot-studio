@@ -22,10 +22,12 @@ export function limitWindow(b: BotState) {
 }
 export const resumeQueue = (p: ProjectState) => p.bots.flatMap((bot) => { const w = limitWindow(bot); return bot.status === 'rate_limited' && w ? [{ bot, ...w }] : []; }).sort((a, b) => a.resume - b.resume);
 
-export function clipFor(p: ProjectState, f: FindingState): { clip: ClipState; at: number } | null {
-  const t = Date.parse(f.ts);
+/** The clip that shows this moment, and where in it. */
+export function clipAt(p: ProjectState, ts: string, runId: string): { clip: ClipState; at: number } | null {
+  const t = Date.parse(ts);
   const hits = p.clips.filter((c) => c.has_times && t >= Date.parse(c.started_at) - 1000 && t <= Date.parse(c.ended_at) + 1000);
-  const clip = hits.find((c) => c.run_id === f.run_id) ?? hits[0];
+  const clip = hits.find((c) => c.run_id === runId) ?? hits[0];
   return clip ? { clip, at: Math.max(0, (t - Date.parse(clip.started_at)) / 1000) } : null;
 }
+export const clipFor = (p: ProjectState, f: FindingState) => clipAt(p, f.ts, f.run_id);
 export const botName = (p: ProjectState, id: string) => p.bots.find((b) => b.bot_id === id)?.name ?? id;

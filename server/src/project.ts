@@ -1,15 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { watch, type FSWatcher } from 'chokidar';
-import { Approval, Clip, Control, Finding, Heartbeat, isSession, Review, Run, type Decision } from '@studio/shared/protocol';
-import type { LaneStep, StudioAlert, ClipState, FileEntry, LogLine, ProjectState, ReviewState } from '@studio/shared/state';
+import { Approval, Clip, Control, Finding, Heartbeat, isSession, Review, Run, Test, type Decision } from '@studio/shared/protocol';
+import type { ChatRun, LaneStep, StudioAlert, ClipState, FileEntry, LogLine, ProjectState, ReviewState } from '@studio/shared/state';
 import { Capture, type FfmpegInfo, type RawWindow } from './capture.ts';
 import { describeError, ROOT, type Config, type ProjectConfig } from './config.ts';
 import type { Store } from './db.ts';
 import { readText, resolveInside, toPosix, writeJsonAtomic } from './files.ts';
 import { LogTail } from './logs.ts';
+import { Results } from './tests.ts';
 
-const DIRS = ['heartbeats', 'logs', 'runs', 'findings', 'reviews', 'approvals', 'control', 'screenshots', 'playblasts', 'recordings', 'diffs'];
+const DIRS = ['heartbeats', 'logs', 'runs', 'tests', 'findings', 'reviews', 'approvals', 'control', 'screenshots', 'playblasts', 'recordings', 'diffs'];
 const LANE_MS = 6 * 3600_000;
 /** Folders that change without anyone working on the project. */
 const NOISE = /(^|\/)(\.[^/]*|node_modules|build|out|bin|target|run|logs|dist|__pycache__)(\/|$)|\.(tmp|lock|log|blend\d+|pyc)$|~$/i;
@@ -45,6 +46,8 @@ export class Project {
   private closed = false;
   private bots = new Map<string, Heartbeat>();
   private runs = new Map<string, Run>();
+  private tests = new Map<string, Results>();
+  private chatRuns: ChatRun[] = [];
   private findings = new Map<string, Finding[]>();
   private reviews = new Map<string, Review>();
   private approvals = new Map<string, Approval>();
@@ -59,7 +62,9 @@ export class Project {
   private flags = '';
   private alerted = new Set<string>();
   private lanes = new Map<string, LaneStep[]>();
-  private galleryDirs = new Map<string, { mtime: number; files: FileEntry[] }>();
+  private galleryDirs = new Map<string, { mtime: number; files: FileEntry[]; videos: string[] }>();
+  private previews: FileEntry[] = [];
+  private sizes = new Map<string, number>();
   private gallery: FileEntry[] = [];
   private ticks = 0;
   private hasRule = false;
@@ -156,8 +161,12 @@ export class Project {
     if (!fresh || this.recording) return;
     // Bots often start a test first and the game after it, so catch up on a test that is already running.
     const run = [...this.runs.values()].find((r) => this.isTest(r) && r.status === 'running' && !this.overdue(r) && ![...this.clips.values()].some((c) => c.run_id === r.run_id));
-    if (run && this.hooks.config().autoRecord) fresh.startRecording({ run_id: run.run_id, title: run.title, auto: true }).catch(() => {});
+    // A window that opens while a chat runs tests was most likely opened by them. One that was open before says nothing.
+    const chat = run ? undefined : this.chatRuns.find((r) => r.status === 'running'), by = run ? { run_id: run.run_id, title: run.title } : chat && { run_id: chat.id, title: chat.title };
+    if (by && this.hooks.config().autoRecord) fresh.startRecording({ ...by, auto: true }).catch(() => {});
   }
+  /** Tests that Claude chats run in this project. A clip of them stays only when something failed. */
+  chatTests(runs: ChatRun[]) { this.chatRuns = runs; if (this.recording?.recording?.auto) this.syncRecording(); }
   private get recording() { return [...this.windows.values()].find((c) => c.recording); }
   window(id: string) { return this.windows.get(id); }
 
@@ -193,10 +202,11 @@ export class Project {
     try {
       if (dir === 'logs') { if (name.endsWith('.log')) this.tail(name.slice(0, -4), file); return; }
       if (dir === 'findings') { if (name.endsWith('.jsonl')) this.readFindings(name.slice(0, -6), file, rel); }
+      else if (dir === 'tests') { if (name.endsWith('.jsonl')) this.readTests(name.slice(0, -6), file, rel); }
       else if (dir === 'screenshots' || dir === 'recordings') this.readMedia(dir, name, file);
       else if (dir in SCHEMAS) { if (name.endsWith('.json')) this.readJson(dir as JsonKind, name.slice(0, -5), file); }
       else return;
-      if (dir !== 'findings') this.issues.delete(rel);
+      if (dir !== 'findings' && dir !== 'tests') this.issues.delete(rel);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
       // A bot may be halfway through writing: look again before calling the file broken.
@@ -215,6 +225,7 @@ export class Project {
     if (dir === 'heartbeats') this.bots.delete(base);
     else if (dir === 'runs') { this.runs.delete(base); this.syncRecording(); }
     else if (dir === 'findings') this.findings.delete(base);
+    else if (dir === 'tests') this.tests.delete(base);
     else if (dir === 'reviews') this.reviews.delete(base);
     else if (dir === 'approvals') this.approvals.delete(base);
     else if (dir === 'control') this.controls.delete(base);
@@ -279,6 +290,17 @@ export class Project {
     if (run) this.saveRun(run);
   }
 
+  private readTests(runId: string, file: string, rel: string) {
+    const all = new Results(), bad: string[] = [], lines = readText(file).split('\n');
+    lines.forEach((line, i) => {
+      if (!line.trim()) return;
+      try { const { name, status, ts, detail, picture } = Test.parse(JSON.parse(line)); all.set(name, status, ts, { ...(detail && { detail }), ...(picture && { picture }) }); } catch (e) { if (i < lines.length - 1) bad.push(`line ${i + 1}: ${describeError(e)}`); }
+    });
+    this.tests.set(runId, all);
+    if (bad.length) this.issues.set(rel, bad.slice(0, 3).join(' | ')); else this.issues.delete(rel);
+  }
+  private testsOf(r: Run) { const all = this.tests.get(r.run_id) ?? new Results(); all.plan(r.total ?? 0); return all.state(r.status === 'running'); }
+
   private readMedia(dir: string, name: string, file: string) {
     if (dir === 'recordings' && name.endsWith('.json')) { this.clips.set(name.slice(0, -5), Clip.parse(JSON.parse(readText(file)))); return; }
     const st = fs.statSync(file);
@@ -294,8 +316,10 @@ export class Project {
       const newest = [...this.windows.values()].at(-1); // most likely the one this test opened
       if (newest) newest.startRecording({ run_id: started.run_id, title: started.title, auto: true }).catch(() => {});
       else this.event('recording_skipped', `No game window is open yet: ${started.title}`, started.bot_id);
-    } else if (this.recording?.recording?.auto && ![...this.runs.values()].some((r) => this.isTest(r) && r.status === 'running')) {
-      void this.recording.stopRecording();
+    } else if (this.recording?.recording?.auto && !this.chatRuns.some((r) => r.status === 'running' && r.id === this.recording?.recording?.run_id) && ![...this.runs.values()].some((r) => this.isTest(r) && r.status === 'running')) {
+      const { file, run_id, started_at } = this.recording.recording, chat = this.chatRuns.find((r) => r.id === run_id);
+      const boring = chat && chat.status !== 'failed' && ![...this.runs.values()].some((r) => this.isTest(r) && (r.ended_at ?? '') > started_at);
+      void this.recording.stopRecording().then(() => { if (boring) for (const f of [file, file.replace(/\.mp4$/, '.json')]) fs.rmSync(path.join(this.studio, 'recordings', f), { force: true }); }).catch(() => {});
     }
   }
 
@@ -312,7 +336,7 @@ export class Project {
     return changed;
   }
 
-  /** Newest pictures from the project's own screenshot folders and one level below. Reads a folder only when it changed. */
+  /** Newest pictures and videos from the project's own screenshot folders and one level below. Reads a folder only when it changed. */
   private scanGallery() {
     const rule = ['CLAUDE.local.md', 'CLAUDE.md', 'AGENTS.md'].some((f) => { try { return fs.readFileSync(path.join(this.cfg.path, f), 'utf8').includes('.studio/BOT_PROTOCOL.md'); } catch { return false; } });
     let changed = rule !== this.hasRule;
@@ -328,14 +352,24 @@ export class Project {
         if (this.galleryDirs.get(rel)?.mtime !== mtime) {
           changed = true;
           const files = entries.filter((e) => e.isFile() && IMAGE.test(e.name)).flatMap((e) => { try { const s = fs.statSync(path.join(full, e.name)); return [{ path: `${toPosix(rel)}/${e.name}`, mtime: s.mtimeMs, size: s.size }]; } catch { return []; } });
-          this.galleryDirs.set(rel, { mtime, files: files.sort((a, b) => b.mtime - a.mtime).slice(0, 60) });
+          this.galleryDirs.set(rel, { mtime, files: files.sort((a, b) => b.mtime - a.mtime).slice(0, 60), videos: entries.filter((e) => e.isFile() && VIDEO.test(e.name) && !e.name.startsWith('.')).map((e) => `${toPosix(rel)}/${e.name}`) });
         }
         if (deeper) for (const e of entries) if (e.isDirectory() && !e.name.startsWith('.')) visit(`${rel}/${e.name}`, false);
       } catch { /* folder removed while reading */ }
     };
-    for (const d of this.cfg.screenshots) visit(d, true);
+    for (const d of [...this.cfg.screenshots, '.studio/playblasts']) visit(d, true);
     for (const k of [...this.galleryDirs.keys()]) if (!seen.has(k)) { this.galleryDirs.delete(k); changed = true; }
     if (changed) this.gallery = [...this.galleryDirs.values()].flatMap((d) => d.files).sort((a, b) => b.mtime - a.mtime).slice(0, 60);
+    // A video that is still being written cannot be played, so it waits until it has stopped growing.
+    const sizes = new Map<string, number>(), videos: FileEntry[] = [];
+    for (const v of new Set([...this.galleryDirs.values()].flatMap((d) => d.videos))) try {
+      const s = fs.statSync(path.join(this.cfg.path, v));
+      sizes.set(v, s.size);
+      if (s.size > 0 && (this.sizes.get(v) === s.size || Date.now() - s.mtimeMs > 60_000)) videos.push({ path: v, mtime: s.mtimeMs, size: s.size });
+    } catch { /* removed */ }
+    this.sizes = sizes;
+    const next = videos.sort((a, b) => b.mtime - a.mtime).slice(0, 6);
+    if (JSON.stringify(next) !== JSON.stringify(this.previews)) { this.previews = next; changed = true; }
     return changed;
   }
 
@@ -402,7 +436,7 @@ export class Project {
       available: !!this.watcher,
       watchdog_seconds: this.watchdog,
       bots: [...this.bots.values()].sort((a, b) => a.name.localeCompare(b.name)).map((b) => ({ ...b, lane: this.lanes.get(b.bot_id) ?? [], stale: this.stale(b), paused: this.controls.get(b.bot_id)?.action === 'pause' })),
-      runs: [...this.runs.values()].sort((a, b) => byTime(a.started_at, b.started_at)).slice(0, 60).map((r) => ({ ...r, overdue: this.overdue(r) })),
+      runs: [...this.runs.values()].sort((a, b) => byTime(a.started_at, b.started_at)).slice(0, 60).map((r) => ({ ...r, overdue: this.overdue(r), tests: this.testsOf(r) })),
       findings: [...this.findings.entries()].flatMap(([run_id, fs]) => fs.map((f) => ({ ...f, run_id }))).sort((a, b) => byTime(a.ts, b.ts)).slice(0, 300),
       reviews: [...this.reviews.values()].map((r): ReviewState => {
         const a = this.approvals.get(r.task_id);
@@ -413,6 +447,7 @@ export class Project {
       has_rule: this.hasRule,
       activity: this.activity,
       screenshots: [...this.shots.values(), ...this.gallery].sort((a, b) => b.mtime - a.mtime).slice(0, 60),
+      previews: this.previews,
       artifacts: this.artifacts,
       issues: [...this.issues].map(([file, message]) => ({ file, message })),
       windows: [...this.windows.values()].map((c) => c.state()),

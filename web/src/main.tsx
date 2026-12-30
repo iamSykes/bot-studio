@@ -16,7 +16,7 @@ import { Review } from './views/Review';
 import { Settings } from './views/Settings';
 import { Tv } from './views/Tv';
 import { Theater } from './views/Theater';
-import { isLive, listed, Wall } from './views/Wall';
+import { isLive, listed, Wall, type OpenProject } from './views/Wall';
 
 const VIEWS: { id: View; label: string; icon: typeof ListVideo }[] = [
   { id: 'overview', label: 'Overview', icon: ListVideo },
@@ -102,13 +102,19 @@ function App() {
   if (!studio) return <main className="drag grid h-dvh place-content-center text-soft">Starting…</main>;
   const showSettings = settings || !project;
   const splitOn = split === 'on' && !showSettings;
+  const show: OpenProject = (id, v, t) => { open(id); if (v) go(v, t); };
+  /** The first thing that waits for you, in any project. */
+  const toNeed = () => {
+    const p = studio.projects.find((x) => x === project && needCount(x)) ?? studio.projects.find((x) => needCount(x)), r = p?.reviews.find((x) => x.pending);
+    if (p) { open(p.id); if (r) go('review', { review: r.task_id }); else go('overview'); }
+  };
   const wall = view === 'theater' && !focus && !splitOn && !showSettings;
-  const body = view === 'theater' && (focus || !splitOn) ? (focus ? <Theater compact={splitOn} /> : <Wall onOpen={open} />) : view === 'review' ? <Review /> : view === 'files' ? <Files /> : <Overview />;
+  const body = view === 'theater' && (focus || !splitOn) ? (focus ? <Theater compact={splitOn} /> : <Wall onOpen={show} />) : view === 'review' ? <Review /> : view === 'files' ? <Files /> : <Overview />;
   const pending = project?.reviews.filter((r) => r.pending).length ?? 0;
   const problem = link === 'lost' ? 'Connection lost. Trying again…' : studio.config_error;
   return (
     <div className="flex h-dvh max-lg:flex-col">
-      <aside className="flex w-[232px] shrink-0 flex-col border-r bg-rail max-lg:hidden">
+      {!wall && <aside className="flex w-[232px] shrink-0 flex-col border-r bg-rail max-lg:hidden">
         <h1 className="drag flex h-13 shrink-0 items-center px-4 text-[15px] font-semibold">Bot Studio</h1>
         <nav aria-label="Projects" onKeyDown={listKeys} className="min-h-0 flex-[2] overflow-auto px-2 pb-2">
           <ul className="grid gap-0.5">{studio.projects.map((p) => { const on = p === project && !showSettings && !wall; return <li key={p.id}><button type="button" data-item aria-current={on || undefined} onClick={() => open(p.id)} className={`block w-full rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ${on ? 'bg-raised' : 'hover:bg-hover'}`}><span className="block truncate">{p.name}</span><ProjectLine p={p} /></button></li>; })}</ul>
@@ -118,21 +124,24 @@ function App() {
           {update.phase === 'ready' && <button type="button" onClick={() => void desktop!.installUpdate()} className="rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-hover"><span className="block">Restart to update</span><span className="block text-[12px] text-faint">Version {update.version} is ready</span></button>}
           <button type="button" aria-current={showSettings || undefined} onClick={() => setSettings(true)} className={`flex h-9 items-center gap-2 rounded-lg px-2 text-left transition-colors duration-150 ${showSettings ? 'bg-raised' : 'text-soft hover:bg-hover hover:text-fg'}`}><Settings2 />Settings</button>
         </div>
-      </aside>
+      </aside>}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="drag window-end flex h-13 shrink-0 items-center gap-1 border-b pl-2">
-          <Select aria-label="Project" value={showSettings ? '' : project.id} onChange={(e) => open(e.target.value)} className="flex-1 lg:hidden">{showSettings && <option value="">Settings</option>}{studio.projects.map((p) => <option key={p.id} value={p.id}>{p.name}{needCount(p) ? ` (${needCount(p)})` : ''}</option>)}</Select>
+          {wall && <h1 className="shrink-0 px-2 text-[15px] font-semibold lg:mr-3">Bot Studio</h1>}
+          {!wall && <Select aria-label="Project" value={showSettings ? '' : project.id} onChange={(e) => open(e.target.value)} className="flex-1 lg:hidden">{showSettings && <option value="">Settings</option>}{studio.projects.map((p) => <option key={p.id} value={p.id}>{p.name}{needCount(p) ? ` (${needCount(p)})` : ''}</option>)}</Select>}
           {showSettings ? <p className="px-2 max-lg:hidden">Settings</p> : <nav aria-label="Views" className="flex gap-1 max-lg:hidden">{VIEWS.map((v, i) => <Button key={v.id} variant={view === v.id ? 'plain' : 'quiet'} aria-current={view === v.id ? 'page' : undefined} title={`${v.label} (${i + 1})`} onClick={() => go(v.id)}>{v.label}{v.id === 'review' && pending > 0 && <span className="num text-need">{pending}</span>}</Button>)}</nav>}
-          <span className="flex-1 max-lg:hidden" />
+          <span className={wall ? 'flex-1' : 'flex-1 max-lg:hidden'} />
+          {wall && update.phase === 'ready' && <Button onClick={() => void desktop!.installUpdate()}>Restart to update</Button>}
+          {total > 0 && !showSettings && <button type="button" onClick={toNeed} className="num h-8 shrink-0 rounded-lg bg-[#2a2417] px-3 text-[13px] font-medium text-need transition-colors duration-150 hover:bg-[#352d1b] max-lg:h-11">{total} {total === 1 ? 'needs' : 'need'} you</button>}
           {!showSettings && <Button variant={splitOn ? 'plain' : 'quiet'} aria-pressed={splitOn} title="Keep everything live beside any view" onClick={() => setSplit(split === 'on' ? 'off' : 'on')}><Columns2 />Split</Button>}
-          <Button variant="quiet" className="lg:hidden" aria-label="Settings" onClick={() => setSettings(!settings)}><Settings2 /></Button>
+          <Button variant="quiet" className={wall ? '' : 'lg:hidden'} aria-label="Settings" onClick={() => setSettings(!settings)}><Settings2 /></Button>
         </header>
         {problem && <p role="alert" className="shrink-0 border-b px-4 py-2 text-bad">{problem}</p>}
         {showSettings || !shell ? <main className="min-h-0 flex-1 overflow-auto"><Settings run={run} /></main> : (
           <ShellContext value={shell}>
             <main className="min-h-0 flex-1 overflow-auto">
               {!project.available && !wall ? <Empty title={`${project.name} was not found`}><p>Looked in <Code>{project.path}</Code></p><p className="mt-2">Move the folder back, or disconnect it in Settings. This page updates by itself.</p></Empty>
-                : splitOn ? <div className="grid min-h-0 lg:h-full lg:grid-cols-2"><div className="min-h-0 lg:border-r"><Wall compact onOpen={(id) => { open(id); setView('theater'); }} /></div><div key={project.id} className="min-h-0 min-w-0 overflow-auto max-lg:border-t">{body}</div></div> : <Fragment key={wall ? 'wall' : project.id}>{body}</Fragment>}
+                : splitOn ? <div className="grid min-h-0 lg:h-full lg:grid-cols-2"><div className="min-h-0 lg:border-r"><Wall onOpen={(id, v, t) => { show(id, v, t); if (!v) setView('theater'); }} /></div><div key={project.id} className="min-h-0 min-w-0 overflow-auto max-lg:border-t">{body}</div></div> : <Fragment key={wall ? 'wall' : project.id}>{body}</Fragment>}
             </main>
             {log && project.available && <LogPane target={log} />}
           </ShellContext>

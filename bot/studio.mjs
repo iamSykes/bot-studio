@@ -42,7 +42,8 @@ const HELP = `node .studio/studio.mjs <command>
 
   status <bot> <running|waiting_approval|rate_limited|error|idle> "<task>" [--role qa] [--name QA] [--window-start ISO] [--resets-at ISO]
   log <bot> "<text>"
-  run-start <bot> <run_id> <qa|exploit|render_shot|balance> "<title>"
+  run-start <bot> <run_id> <qa|exploit|render_shot|balance> "<title>" [--total 34 | --tests "gate|vault|boss"]
+  test <run_id> <running|passed|failed> "<name>" [--detail text] [--picture file]     one test of that run
   run-end <run_id> <passed|failed|cancelled> "<summary>"
   finding <run_id> <critical|warning|info> <test_result|crash|clipping|exploit|balance|performance> "<title>" [--detail text] [--match "log text"]
   review <bot> <task_id> "<title>" [--notes text] [--video file --fps 24] [--before file --after file --pass art|ui|level_theme|lighting|clipping]
@@ -62,13 +63,19 @@ switch (cmd) {
   case 'log': id(args[0], 'bot'); append(`logs/${args[0]}.log`, `${new Date().toTimeString().slice(0, 8)} ${args[1] ?? ''}`); break;
   case 'run-start': {
     const [bot, run, kind, title] = args; id(bot, 'bot'); id(run, 'run_id'); if (!title) fail(HELP);
-    write(`runs/${run}.json`, { protocol: 1, run_id: run, bot_id: bot, kind, title, status: 'running', started_at: now() });
+    write(`runs/${run}.json`, { protocol: 1, run_id: run, bot_id: bot, kind, title, status: 'running', started_at: now(), ...(Number(flags.total) > 0 ? { total: Number(flags.total) } : {}) });
+    if (flags.tests) append(`tests/${run}.jsonl`, flags.tests.split('|').map((n) => n.trim()).filter(Boolean).map((name) => JSON.stringify({ name, status: 'waiting', ts: now() })).join('\n'));
     beat(bot, { status: 'running', task: title }); control(bot); break;
   }
   case 'run-end': {
     const run = read(`runs/${id(args[0], 'run_id')}.json`) ?? fail(`No run called ${args[0]}`);
     if (!['passed', 'failed', 'cancelled'].includes(args[1])) fail(HELP);
     write(`runs/${args[0]}.json`, { ...run, status: args[1], ended_at: now(), ...(args[2] ? { summary: args[2] } : {}) }); break;
+  }
+  case 'test': {
+    const [run, status, name] = args; if (!read(`runs/${id(run, 'run_id')}.json`)) fail(`No run called ${run}`);
+    if (!name || !['waiting', 'running', 'passed', 'failed'].includes(status)) fail(HELP);
+    append(`tests/${run}.jsonl`, JSON.stringify({ name, status, ts: now(), ...(flags.detail ? { detail: flags.detail } : {}), ...(flags.picture ? { picture: projectPath(flags.picture) } : {}) })); break;
   }
   case 'finding': {
     const [run, severity, type, title] = args; const r = read(`runs/${id(run, 'run_id')}.json`) ?? fail(`No run called ${run}`); if (!title) fail(HELP);

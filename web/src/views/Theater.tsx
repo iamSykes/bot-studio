@@ -121,9 +121,10 @@ export function Theater({ compact = false }: { compact?: boolean }) {
     openLog({ bot: f.bot_id, line: f.log_line, match: f.log_match ?? (f.log_line ? undefined : f.title) });
   };
   useEffect(() => {
-    if (!target?.run) return;
-    const clip = project.clips.find((c) => c.run_id === target.run);
-    if (clip) play(clip);
+    if (!target?.run && !target?.clip) return;
+    const film = project.previews.find((f) => f.path === target.clip), day = film && new Date(film.mtime).toISOString();
+    const clip = project.clips.find((c) => (target.clip ? c.path === target.clip : c.run_id === target.run)) ?? (film && { protocol: 1 as const, file: film.path, run_id: null, title: film.path.split('/').pop()!, started_at: day!, ended_at: day!, path: film.path, has_times: false });
+    if (clip) play(clip, target.at);
     if (target.finding) setSelected(`${target.finding.run_id}/${target.finding.id}`);
   }, [target]);
   return (

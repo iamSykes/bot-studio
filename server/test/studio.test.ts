@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
-import { Approval, Control, Finding, Heartbeat, ID_PATTERN, Review, Run } from '@studio/shared/protocol';
+import { Approval, Control, Finding, Heartbeat, ID_PATTERN, Review, Run, Test } from '@studio/shared/protocol';
 import type { GitInfo, ProjectState, ServerMessage, SessionInfo, SettingsInfo, StudioAlert } from '@studio/shared/state';
 import { timeLeft } from '../../web/src/eta.ts';
 import { newer } from '../../desktop/updater.ts';
@@ -18,6 +18,7 @@ import { ROOT } from '../src/config.ts';
 import { worktrees } from '../src/files.ts';
 import { PhoneLink } from '../src/phone.ts';
 import { remoteAllowed } from '../src/security.ts';
+import { ChatTests, Results, isTest, outputs } from '../src/tests.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-test-'));
 const proj = path.join(tmp, 'game'), studioDir = path.join(proj, '.studio'), cfgFile = path.join(tmp, 'studio.config.json');
@@ -60,7 +61,7 @@ before(async () => {
 after(async () => { await studio.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
 test('every example in BOT_PROTOCOL.md matches the schemas', () => {
-  const schemas = { heartbeat: Heartbeat, run: Run, finding: Finding, review: Review, approval: Approval, control: Control };
+  const schemas = { heartbeat: Heartbeat, run: Run, finding: Finding, review: Review, approval: Approval, control: Control, test: Test };
   const seen = new Set<string>();
   for (const [, kind, body] of fs.readFileSync(path.join(ROOT, 'BOT_PROTOCOL.md'), 'utf8').matchAll(/```json (\w+)\r?\n([\s\S]*?)```/g)) {
     schemas[kind as keyof typeof schemas].parse(JSON.parse(body!)); seen.add(kind!);
@@ -245,6 +246,53 @@ test('the bot helper reports work, asks for approval and reads the decision', as
   assert.notEqual(bot('status', '../evil', 'running', 'x').status, 0);
   const lane = (await until('lane', () => state().bots.find((b) => b.bot_id === 'helper' && b.lane.length > 1))).lane.map((s) => s.status);
   assert.equal(lane.at(-1), 'waiting_approval');
+});
+
+test('a bot reports single tests, and new animations are found by themselves', async () => {
+  const ok = (...a: string[]) => { const r = spawnSync(process.execPath, [path.join(studioDir, 'studio.mjs'), ...a], { cwd: proj, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr + r.stdout); };
+  const run = () => state().runs.find((r) => r.run_id === 't-1');
+  ok('run-start', 'helper', 't-1', 'qa', 'Vault', '--tests', 'gate|door|loot');
+  ok('test', 't-1', 'passed', 'gate');
+  ok('test', 't-1', 'running', 'door');
+  await until('one passed, one running, one to go', () => run()?.tests.marks === 'prw' && run()!.tests.now[0] === 'door');
+  ok('test', 't-1', 'failed', 'door', '--detail', 'Still open');
+  ok('run-end', 't-1', 'failed', 'Door');
+  const t = await until('the failed one', () => run()?.status === 'failed' && run()!.tests);
+  assert.deepEqual([t.marks, t.now, t.failed.map((f) => [f.name, f.detail])], ['pxw', [], [['door', 'Still open']]]);
+  assert.ok(t.failed[0]!.at);
+  put('playblasts/run_cycle.mp4', 'not a real film');
+  await until('the animation', () => state().previews.some((f) => f.path.endsWith('run_cycle.mp4')), 20000);
+});
+
+test('test results are read from what test programs print', () => {
+  const read = (...lines: string[]) => { const r = new Results(); for (const l of lines) r.read(l, null); return r.state(false); };
+  const suite = read('PASS gate opens   3 checks  4 s', 'FAIL chest   3 checks  4 s', '       FAIL the second chest is empty', '1 of 2 passed');
+  assert.deepEqual([suite.marks, suite.failed.map((f) => [f.name, f.detail])], ['px', [['chest', 'the second chest is empty']]]);
+  assert.equal(read('✔ one (12.3ms)', '✖ two (3ms)', 'ℹ pass 1', 'ℹ fail 1', '✖ failing tests:', '✖ two (3ms)').marks, 'px', 'a failure that is listed again counts once');
+  assert.equal(read('tests/a.py::test_x PASSED [ 50%]', 'tests/a.py::test_y FAILED [100%]').marks, 'px');
+  assert.equal(read('All 5 required tests passed :)').marks, 'ppppp');
+  assert.equal(read('Compiling things', 'done').marks, '');
+  assert.ok(['npm test', 'sh ./gradlew test', 'python tools/suite.py --all'].every(isTest));
+  assert.ok(!['cat tests/a.test.ts', './gradlew build -x test', 'git log'].some(isTest));
+  assert.deepEqual(outputs('cd /c/game && L="out.log"; python suite.py > "$L" 2>&1', 'C:/x'), [path.resolve('c:/game/out.log')]);
+});
+
+test('tests that a Claude chat runs are followed to the end', () => {
+  const tests = new ChatTests('abc'), file = path.join(tmp, 'tasks', 'b1.output'), all = () => tests.state(false).map((r) => [r.status, r.tests.marks]);
+  const start = (id: string, command = 'npm test') => tests.start({ id, command, title: 'Suite', cwd: proj, at: now() });
+  const back = (id: string, task: string, out: string) => tests.answer(id, `Command running in background with ID: ${task}. Output is being written to: ${out}. You will be notified`, false, now());
+  start('front'); tests.answer('front', '✔ a (1ms)\n✖ b (1ms)', false, now());
+  assert.deepEqual(all(), [['failed', 'px']], 'a failed test counts even when the command ended well');
+  fs.mkdirSync(path.dirname(file)); fs.writeFileSync(file, '1..3\nok 1 - a\nok 2');
+  start('back'); back('back', 'b1', file);
+  assert.deepEqual(all()[1], ['running', 'pww'], 'a line that is still being written waits');
+  fs.appendFileSync(file, ' - b\nok 3 - c\n');
+  tests.notice('<task-notification><task-id>b1</task-id><status>completed</status><summary>done (exit code 0)</summary>', now());
+  assert.deepEqual(all()[1], ['passed', 'ppp']);
+  start('gone'); back('gone', 'b2', path.join(tmp, 'tasks', 'b2.output')); tests.stop('b2', now());
+  assert.equal(all()[2]![0], 'cancelled');
+  start('quiet', 'python my_test.py'); tests.answer('quiet', 'hello', false, now());
+  assert.equal(all().length, 3, 'a script without any result is not a test run');
 });
 
 test('settings connect and disconnect a folder without touching it, only from this PC', async () => {

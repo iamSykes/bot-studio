@@ -42,6 +42,16 @@ export const Run = z.object({
   started_at: time,
   ended_at: time.optional(),
   summary: z.string().max(2000).optional(),
+  total: z.number().int().positive().max(5000).optional(),
+});
+
+/** One line in tests/<run_id>.jsonl. The newest line about a name counts. */
+export const Test = z.object({
+  name: z.string().min(1).max(200),
+  status: z.enum(['waiting', 'running', 'passed', 'failed']),
+  ts: time,
+  detail: z.string().max(2000).optional(),
+  picture: relPath.optional(),
 });
 
 export const Finding = z.object({
@@ -100,6 +110,7 @@ export const Clip = z.object({
 
 export type Heartbeat = z.infer<typeof Heartbeat>;
 export type Run = z.infer<typeof Run>;
+export type Test = z.infer<typeof Test>;
 export type Finding = z.infer<typeof Finding>;
 export type Review = z.infer<typeof Review>;
 export type Approval = z.infer<typeof Approval>;

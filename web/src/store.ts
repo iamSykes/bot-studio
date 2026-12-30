@@ -76,7 +76,7 @@ export const mediaUrl = (p: Pick<ProjectState, 'id'>, path: string, version?: st
 export interface LogTarget { bot: string; line?: number; match?: string }
 export type View = 'overview' | 'theater' | 'review' | 'files';
 /** What a view should show when another one sends you there. */
-export interface GoTarget { run?: string; finding?: FindingState; review?: string; file?: string }
+export interface GoTarget { run?: string; clip?: string; at?: number; finding?: FindingState; review?: string; file?: string }
 export interface Shell {
   project: ProjectState;
   target: GoTarget | null;

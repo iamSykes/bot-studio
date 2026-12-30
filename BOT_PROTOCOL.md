@@ -9,7 +9,9 @@ You are a bot working in a project that a person watches in Bot Studio. Report b
 ```
 node .studio/studio.mjs status qa-tester running "Testing the boss room" --role qa --name QA
 node .studio/studio.mjs log qa-tester "INFO entered the boss room"
-node .studio/studio.mjs run-start qa-tester qa-boss-001 qa "Boss room test"
+node .studio/studio.mjs run-start qa-tester qa-boss-001 qa "Boss room test" --tests "gate|vault door|boss dies"
+node .studio/studio.mjs test qa-boss-001 passed "gate"
+node .studio/studio.mjs test qa-boss-001 failed "vault door" --detail "Stays open" --picture shots/vault.png
 node .studio/studio.mjs finding qa-boss-001 critical exploit "Player can walk through the wall" --match "left play area"
 node .studio/studio.mjs run-end qa-boss-001 failed "The boss gets stuck in the gate"
 node .studio/studio.mjs review animator sh010-jump "Shot 010 jump" --video renders/sh010.mp4 --fps 24
@@ -35,6 +37,7 @@ node .studio/studio.mjs wait sh010-jump
 | `heartbeats/<bot_id>.json` | bot | What you are doing now |
 | `logs/<bot_id>.log` | bot | Plain text log, append only |
 | `runs/<run_id>.json` | bot | A test or render, start and end |
+| `tests/<run_id>.jsonl` | bot | Each test inside a run, one JSON object per line, append only |
 | `findings/<run_id>.jsonl` | bot | Test results, one JSON object per line, append only |
 | `reviews/<task_id>.json` | bot | Something that needs a decision |
 | `screenshots/`, `playblasts/`, `diffs/` | bot | Files you refer to |
@@ -87,6 +90,7 @@ Write the file once with `"status": "running"` **before** the test starts, and a
 
 - `kind`: `qa`, `exploit`, `render_shot`, `balance`
 - `qa` and `exploit` runs are recorded automatically while the person has a window selected.
+- `total`: how many tests the run has, when you know it. The studio shows one square for each.
 - Any run over 300 seconds (the default) raises an alert.
 
 ```json run
@@ -101,6 +105,14 @@ Write the file once with `"status": "running"` **before** the test starts, and a
   "ended_at": "2026-12-28T18:02:10Z",
   "summary": "The boss gets stuck in the gate."
 }
+```
+
+## Tests in a run
+
+Append a line to `tests/<run_id>.jsonl` when a test starts and when it ends. The newest line about a `name` counts. `status`: `waiting`, `running`, `passed`, `failed`. For a failure, `picture` (inside the project) and `detail` show the person what went wrong. A Claude Code chat that runs a test program in its shell (npm test, pytest, gradlew test, a script that prints `PASS name` and `FAIL name`) is read by the studio itself, without these lines.
+
+```json test
+{"name":"vault door","status":"failed","ts":"2026-12-28T18:01:12Z","detail":"Stays open after the boss dies","picture":"shots/vault.png"}
 ```
 
 ## Findings
