@@ -12,7 +12,7 @@ import { timeLeft } from '../../web/src/eta.ts';
 import { newer } from '../../desktop/updater.ts';
 import { Account } from '../src/account.ts';
 import { createStudio } from '../src/app.ts';
-import { Chats, usualPace } from '../src/chats.ts';
+import { Chats } from '../src/chats.ts';
 import { JpegSplitter, ownerOf } from '../src/capture.ts';
 import { ROOT } from '../src/config.ts';
 import { worktrees } from '../src/files.ts';
@@ -308,8 +308,8 @@ test('Claude Code sessions report by themselves', async () => {
   await until('session on the dashboard', () => state().bots.some((b) => b.bot_id === id));
   send('aaaaaaaa', 'PreToolUse', { tool_name: 'mcp__x__wrap_up', tool_input: { recap: 'Done' } });
   assert.deepEqual(marks(), ['completed', 'completed'], 'the last step is ticked when the work is wrapped up');
-  const times = fs.readFileSync(path.join(home, 'step-times.txt'), 'utf8').trim().split('\n').map(Number);
-  assert.ok(times.length === 2 && times.every((n) => n > 0 && n < 60_000), `each finished step is timed once: ${times}`);
+  const spent = (JSON.parse(fs.readFileSync(path.join(home, 'claude-sessions/aaaaaaaa.json'), 'utf8')) as { items: { ms: number }[] }).items.map((i) => i.ms);
+  assert.ok(spent.length === 2 && spent.every((n) => n > 0 && n < 60_000), `each step is timed: ${spent}`);
   send('aaaaaaaa', 'Stop');
   assert.equal(hb(id)?.status, 'idle');
   send('aaaaaaaa', 'UserPromptSubmit');
@@ -367,19 +367,19 @@ test('Claude Code sessions report by themselves', async () => {
   assert.ok(hb('builder'), 'other bots stay');
 });
 
-test('time left follows the pace of the steps, and stands still while Claude waits', () => {
+test('time left follows the steps to do and the time worked, and stands still while Claude waits', () => {
   const min = 60_000, step = (status: string, ms?: number) => ({ text: status, status, ms });
-  const chat = (steps: ReturnType<typeof step>[], since: number | null = 0) => ({ steps, since, pace: 4 * min });
-  // Two steps of 1 minute beside an earlier pace of 4: (2 x 4 + 2 x 1) / 4 = 2.5 minutes each.
-  const c = chat([step('completed', min), step('completed', min), step('in_progress', 0), step('pending')]);
-  assert.deepEqual([timeLeft(c, 0), timeLeft(c, min), timeLeft(c, 9 * min)].map((t) => t!.ms / min), [5, 4, 2.5]);
-  assert.equal(timeLeft({ ...c, since: null }, 9 * min)!.ms, 5 * min);
-  assert.deepEqual(timeLeft(chat([step('in_progress')]), 5 * min), { ms: 0, late: true });
+  const chat = (steps: ReturnType<typeof step>[], since: number | null = 0) => ({ steps, since });
+  const c = chat([step('completed', 2 * min), step('in_progress', 0), step('pending'), step('pending')]);
+  // 1.3 x 2.4^1.15 x (2 + 1.8)^0.55 minutes
+  const first = timeLeft(c, 0)!;
+  assert.deepEqual([first.rough, (first.ms / min).toFixed(2)], [false, '7.41']);
+  assert.equal(Math.round(first.ms - timeLeft(c, min)!.ms), min, 'it counts down with the clock');
+  assert.equal(timeLeft({ ...c, since: null }, 9 * min)!.ms, first.ms, 'it stands still while Claude waits');
+  const over = timeLeft(c, 20 * min)!;
+  assert.ok(over.rough && over.ms > min, 'a step that runs over never leaves zero');
+  assert.ok(timeLeft(chat([step('completed', 20 * min), step('in_progress'), step('pending'), step('pending')]), 0)!.ms > first.ms, 'slow work so far means a longer rest');
   assert.equal(timeLeft(chat([step('completed', min)]), 0), null);
-  const file = path.join(tmp, 'times.txt');
-  assert.equal(usualPace(file), 4 * min);
-  fs.writeFileSync(file, `${min}\n`.repeat(9) + `${900 * min}\n`);
-  assert.equal(usualPace(file), (10 * 4 + 9 * 1 + 15) * min / 20);
 });
 
 test('an open page learns which dashboard the PC hands out', async () => {

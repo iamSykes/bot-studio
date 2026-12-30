@@ -60,8 +60,6 @@ export interface ChatState {
   steps: { text: string; status: string; ms?: number }[];
   /** While it works: when the current step's `ms` was last added up. */
   since: number | null;
-  /** How long a step usually takes, from earlier chats. */
-  pace: number;
   recent: { at: string; text: string }[];
   /** The newest thing Claude wrote. */
   said: string;

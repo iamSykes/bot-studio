@@ -68,7 +68,7 @@ function plan(s, tool, input) {
     const old = s.items ?? [];
     s.items = list.slice(0, 30).map((i) => {
       const text = clip(i?.content), was = old.find((o) => o.text === text && (o.status !== 'completed' || i?.status === 'completed'));
-      return { text, status: i?.status, ms: was?.ms, kept: was?.kept };
+      return { text, status: i?.status, ms: was?.ms };
     });
   }
   const items = s.items ?? [], current = () => items.findIndex((i) => i.status === 'in_progress');
@@ -143,8 +143,6 @@ function main(e) {
     if (planning) plan(s, tool, input);
     // Claude closes its list with this instead of ticking the last step. While it waits for an answer, the step stays open.
     if (event === 'PreToolUse' && !e.agent_id && /__wrap_up$/.test(tool) && input.blocked !== true) { for (const i of s.items ?? []) if (i.status === 'in_progress') i.status = 'completed'; s.step = ''; }
-    // Finished steps teach Bot Studio how long one usually takes. Only the number is kept.
-    for (const i of s.items ?? []) if (i.status === 'completed' && i.ms > 0 && !i.kept) { i.kept = true; fs.appendFileSync(path.join(HOME, '../step-times.txt'), `${i.ms}\n`); }
     if (event === 'UserPromptSubmit') {
       if (s.quiet !== false) s.bots = [];
       // An unfinished list stays until Claude writes a new one: the message may be an answer, or a notice that background work ended.

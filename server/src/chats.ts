@@ -46,15 +46,6 @@ class Transcript {
   }
 }
 
-/** Working time of a step in the user's own chats: 827 steps up to 2026-12-29, half under 2 minutes, one in ten over 13. */
-const PACE = 4 * 60_000;
-/** The usual length of a step, from the last ones the hook wrote down. A few very long ones must not decide it. */
-export function usualPace(file: string) {
-  let past: number[] = [];
-  try { past = fs.readFileSync(file, 'utf8').split('\n').map(Number).filter((n) => n > 0).slice(-200); } catch { /* none yet */ }
-  return Math.round((10 * PACE + past.reduce((n, ms) => n + Math.min(ms, 15 * 60_000), 0)) / (10 + past.length));
-}
-
 /** Every Claude Code chat the hook has reported lately, in a connected project or not. */
 export class Chats {
   list: ChatState[] = [];
@@ -67,7 +58,7 @@ export class Chats {
   update(): boolean {
     let names: string[] = [];
     try { names = fs.readdirSync(this.dir).filter((f) => /^[0-9a-f]{8}\.json$/.test(f)); } catch { /* reporting is off */ }
-    const list: ChatState[] = [], pace = usualPace(path.join(this.dir, '../step-times.txt'));
+    const list: ChatState[] = [];
     for (const name of names) {
       const id = name.slice(0, 8);
       try {
@@ -77,7 +68,7 @@ export class Chats {
         if (!t) this.files.set(id, (t = new Transcript()));
         // The path comes from Claude Code itself. Only its own chat files are ever opened.
         if (s.transcript && /[\\/]projects[\\/].*\.jsonl$/.test(s.transcript)) t.update(s.transcript);
-        list.push({ id, title: t.title, project: s.project ?? null, status: s.status, task: s.task ?? '', steps: (s.items ?? []).map((i) => ({ text: i.text, status: i.status ?? 'pending', ms: i.ms })), since: s.status === 'running' && s.tick ? s.tick : null, pace, recent: s.recent ?? [], said: t.said, began: s.began, updated_at: s.updated });
+        list.push({ id, title: t.title, project: s.project ?? null, status: s.status, task: s.task ?? '', steps: (s.items ?? []).map((i) => ({ text: i.text, status: i.status ?? 'pending', ms: i.ms })), since: s.status === 'running' && s.tick ? s.tick : null, recent: s.recent ?? [], said: t.said, began: s.began, updated_at: s.updated });
       } catch { /* being written: next time */ const old = this.list.find((c) => c.id === id); if (old) list.push(old); }
     }
     for (const id of this.files.keys()) if (!names.includes(`${id}.json`)) this.files.delete(id);
